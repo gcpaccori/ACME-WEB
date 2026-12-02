@@ -6,8 +6,9 @@
 -- varios locales, condicion en productos, tarifa de servicio y comision
 -- de pago, con su IGV). La boleta de los productos la emite el local.
 --
--- La emite el backend de pagos (acme-pagos-api) con Nubefact, que la
--- firma, la manda a SUNAT y le envia el PDF al correo del comprador.
+-- La emite el backend de pagos (acme-pagos-api) directo a SUNAT (SEE - Del
+-- Contribuyente): arma el XML UBL 2.1, lo firma con el certificado de ACME,
+-- lo manda a SUNAT y le envia el PDF y el XML al correo del comprador.
 -- Solo se emite cuando el pedido ya esta pagado (payment_status = 'paid').
 --
 -- boleta_series lleva el ultimo numero usado de cada serie (B001...).
@@ -28,12 +29,14 @@ create table if not exists public.boletas (
   order_id uuid not null unique references public.orders (id) on delete restrict,
   serie text not null,
   numero bigint not null,
-  -- pendiente: numero reservado, aun no aceptada por Nubefact
-  -- emitida: Nubefact la genero (y la mando a SUNAT y al correo)
-  -- error: Nubefact la rechazo; se reintenta
+  -- pendiente: numero reservado, aun no enviada a SUNAT
+  -- emitida: SUNAT la acepto (o la acepto con observaciones)
+  -- error: SUNAT no respondio o pidio reintentar; el cron la reintenta
+  -- rechazada: SUNAT la rechazo (hay que revisarla a mano)
   -- anulada: dada de baja
   status text not null default 'pendiente'
-    check (status in ('pendiente', 'emitida', 'error', 'anulada')),
+    check (status in ('pendiente', 'emitida', 'error', 'rechazada', 'anulada')),
+  issue_date date,
   total numeric(12, 2),
   total_gravada numeric(12, 2),
   total_igv numeric(12, 2),
@@ -42,11 +45,17 @@ create table if not exists public.boletas (
   customer_doc_type text,
   customer_doc_number text,
   items jsonb not null default '[]'::jsonb,
-  pdf_url text,
-  xml_url text,
-  enlace text,
+  -- XML firmado tal como se mando a SUNAT (los reintentos mandan el mismo).
+  xml_firmado text,
+  -- DigestValue de la firma: va en el QR y en el PDF.
+  hash text,
   sunat_accepted boolean,
+  sunat_code integer,
   sunat_description text,
+  -- Constancia de recepcion (CDR) de SUNAT, zip en base64.
+  cdr_b64 text,
+  email_sent_at timestamptz,
+  email_error text,
   error text,
   attempts integer not null default 0,
   request_json jsonb,
@@ -61,7 +70,7 @@ create index if not exists boletas_status_idx on public.boletas (status) where s
 create index if not exists boletas_created_idx on public.boletas (created_at desc);
 
 comment on table public.boletas is
-  'Boletas electronicas de ACME (envio, tarifa de servicio, comision...) por pedido pagado. Las emite acme-pagos-api con Nubefact.';
+  'Boletas electronicas de ACME (envio, tarifa de servicio, comision...) por pedido pagado. Las emite acme-pagos-api directo a SUNAT y las manda por correo.';
 
 alter table public.boleta_series enable row level security;
 alter table public.boletas enable row level security;
@@ -73,6 +82,8 @@ create policy boletas_admin_select on public.boletas
   for select to authenticated
   using (public.is_admin());
 
+-- (Las columnas internas como xml_firmado o cdr_b64 tambien se leen, pero
+-- son del mismo cliente y de su propia boleta.)
 drop policy if exists boletas_customer_select on public.boletas;
 create policy boletas_customer_select on public.boletas
   for select to authenticated
