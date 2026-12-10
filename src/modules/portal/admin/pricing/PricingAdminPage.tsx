@@ -22,7 +22,7 @@ import { PortalContext } from '../../../auth/session/PortalContext';
 import { PricingMap, colorDePrecio } from './PricingMap';
 import './PricingAdminPage.css';
 
-type Pestana = 'simulador' | 'tarifa' | 'productos' | 'envio' | 'igv' | 'pasarelas' | 'cliente' | 'historial';
+type Pestana = 'resumen' | 'acme' | 'envio' | 'pagos' | 'cliente' | 'probar' | 'historial';
 
 const GRUPOS: { value: ClientGroup; label: string }[] = [
   { value: 'producto', label: 'Producto' },
@@ -30,11 +30,11 @@ const GRUPOS: { value: ClientGroup; label: string }[] = [
   { value: 'comision', label: 'Comisión' },
 ];
 
-const PASARELAS: { key: GatewayKey; titulo: string }[] = [
-  { key: 'yape_directo', titulo: 'Yape directo (BCP Yape empresa + Accuracy Nexus)' },
-  { key: 'izipay', titulo: 'Tarjeta por Izipay' },
-  { key: 'culqi_yape', titulo: 'Yape por Culqi' },
-  { key: 'culqi_card', titulo: 'Tarjeta por Culqi' },
+const PASARELAS: { key: GatewayKey; titulo: string; corto: string }[] = [
+  { key: 'yape_directo', titulo: 'Yape directo', corto: 'Yape directo' },
+  { key: 'izipay', titulo: 'Tarjeta por Izipay', corto: 'Izipay' },
+  { key: 'culqi_yape', titulo: 'Yape por Culqi', corto: 'Yape Culqi' },
+  { key: 'culqi_card', titulo: 'Tarjeta por Culqi', corto: 'Tarjeta Culqi' },
 ];
 
 const MODOS_PASARELA: { value: GatewayMode; label: string }[] = [
@@ -103,14 +103,6 @@ function Numero({ value, onChange, step = 1, sufijo }: { value: number; onChange
       <input type="number" min={0} step={step} value={value} onChange={(e) => onChange(Math.max(0, parseFloat(e.target.value) || 0))} />
       {sufijo ? <span>{sufijo}</span> : null}
     </div>
-  );
-}
-
-function Grupo({ value, onChange, label = 'El cliente lo ve dentro de' }: { value: ClientGroup; onChange: (v: ClientGroup) => void; label?: string }) {
-  return (
-    <FieldGroup label={label}>
-      <SelectField value={value} onChange={(e) => onChange(e.target.value as ClientGroup)} options={GRUPOS} />
-    </FieldGroup>
   );
 }
 
@@ -495,12 +487,197 @@ function Historial({ sucio, onRestaurado }: { sucio: boolean; onRestaurado: (ver
   );
 }
 
+/* ——— Qué parte de la configuración toca cada pestaña ——————————————— */
+
+type Area = 'acme' | 'envio' | 'pagos' | 'cliente';
+
+const NOMBRE_AREA: Record<Area, string> = {
+  acme: 'Ganancia de ACME',
+  envio: 'Envío',
+  pagos: 'Pagos e IGV',
+  cliente: 'Lo que ve el cliente',
+};
+
+/** Separa la configuración por pestaña. Los "grupos" (en qué línea lo ve el cliente) cuentan solo en "Lo que ve el cliente". */
+function porArea(c: PricingConfig): Record<Area, string> {
+  const { group: _g1, ...tarifa } = c.service_fee;
+  const { group: _g2, ...condicion } = c.product_markup;
+  const { group: _g3, ...envio } = c.delivery;
+  const { group: _g4, ...locales } = c.multi_store;
+  const { group: _g5, ...pasarelas } = c.gateways;
+  return {
+    acme: JSON.stringify([tarifa, condicion, c.merchant_rules]),
+    envio: JSON.stringify([envio, locales]),
+    pagos: JSON.stringify([pasarelas, c.igv]),
+    cliente: JSON.stringify([
+      c.display,
+      c.service_fee.group,
+      c.product_markup.group,
+      c.delivery.group,
+      c.multi_store.group,
+      c.gateways.group,
+    ]),
+  };
+}
+
+const pct = (n: number) => `${r2(n * 100)}%`;
+
+function textoTramos(t: PricingConfig['service_fee']['tiers']): string {
+  if (t.length === 1) return pct(t[0].rate);
+  return t.map((x, i) => (x.up_to == null ? `${pct(x.rate)} si pasa de S/ ${t[i - 1]?.up_to ?? 0}` : `${pct(x.rate)} hasta S/ ${x.up_to}`)).join(', ');
+}
+
+const MODO_CORTO: Record<GatewayMode, string> = {
+  cost: 'el cliente paga lo que cobra la pasarela',
+  percent: 'porcentaje propio',
+  absorb: 'lo paga ACME',
+};
+
+/** Tarjeta del resumen: qué se cobra hoy, dicho en simple, y un botón para cambiarlo. */
+function Resumen({ draft, onIr }: { draft: PricingConfig; onIr: (p: Pestana) => void }) {
+  const sf = draft.service_fee;
+  const pm = draft.product_markup;
+  const sp = draft.delivery.sector_pricing;
+  const fees = sp.points.map((p) => p.fee);
+  const base = sf.base.map((b) => ({ products: 'productos', delivery: 'envío', multi_store: 'recargo por locales' })[b]).join(' + ');
+  const extrasTarifa = [
+    sf.fixed ? `+ S/ ${sf.fixed.toFixed(2)} fijo` : '',
+    sf.min ? `mínimo S/ ${sf.min.toFixed(2)}` : '',
+    sf.max ? `tope S/ ${sf.max.toFixed(2)}` : '',
+  ].filter(Boolean);
+  const acumulado = draft.multi_store.rates.reduce((a, b) => a + b, 0);
+  const express = draft.delivery.service_surcharges.express ?? 0;
+  const lab = draft.display.labels;
+
+  const tarjetas: { pestana: Pestana; titulo: string; lineas: ReactNode[] }[] = [
+    {
+      pestana: 'acme',
+      titulo: 'Ganancia de ACME',
+      lineas: [
+        sf.enabled ? (
+          <>
+            <b>Tarifa de servicio:</b> {textoTramos(sf.tiers)} sobre {base || 'nada'}
+            {extrasTarifa.length ? ` (${extrasTarifa.join(', ')})` : ''}.
+          </>
+        ) : (
+          <>
+            <b>Tarifa de servicio:</b> apagada.
+          </>
+        ),
+        pm.rate || pm.fixed_per_unit ? (
+          <>
+            <b>Dentro del precio del producto:</b> {[pm.rate ? pct(pm.rate) : '', pm.fixed_per_unit ? `S/ ${pm.fixed_per_unit.toFixed(2)} por unidad` : ''].filter(Boolean).join(' + ')}.
+          </>
+        ) : (
+          <>
+            <b>Dentro del precio del producto:</b> nada.
+          </>
+        ),
+        <>
+          <b>Sin tarifa:</b> {sf.exempt_categories.length ? sf.exempt_categories.join(', ') : 'ninguna categoría'}.
+        </>,
+        <>
+          <b>Negocios con regla propia:</b> {draft.merchant_rules.length || 'ninguno'}.
+        </>,
+      ],
+    },
+    {
+      pestana: 'envio',
+      titulo: 'Envío',
+      lineas: [
+        sp.enabled && fees.length ? (
+          <>
+            <b>Por el mapa:</b> {fees.length} puntos, de S/ {Math.min(...fees).toFixed(2)} a S/ {Math.max(...fees).toFixed(2)}.
+          </>
+        ) : (
+          <>
+            <b>Por distancia:</b> {draft.delivery.zones.length} zonas (el mapa está apagado).
+          </>
+        ),
+        <>
+          <b>Varios locales:</b> hasta {draft.multi_store.rates.length + 1} por pedido, el envío sube hasta {pct(acumulado)}.
+        </>,
+        <>
+          <b>Express:</b> {express ? `+${pct(express)} al envío` : 'sin recargo'}.
+        </>,
+      ],
+    },
+    {
+      pestana: 'pagos',
+      titulo: 'Pagos e IGV',
+      lineas: [
+        ...PASARELAS.map(({ key, corto }) => {
+          const g = draft.gateways[key];
+          return (
+            <>
+              <b>{corto}:</b> {g.mode === 'percent' ? `${pct(g.rate)}${g.fixed ? ` + S/ ${g.fixed.toFixed(2)}` : ''}` : MODO_CORTO[g.mode]}.
+            </>
+          );
+        }),
+        <>
+          <b>IGV:</b> {draft.igv.mode === 'none' ? 'no se cobra' : `${pct(draft.igv.rate)} ${draft.igv.mode === 'added' ? 'sumado encima' : 'incluido en el precio'}`}.
+        </>,
+      ],
+    },
+    {
+      pestana: 'cliente',
+      titulo: 'Lo que ve el cliente',
+      lineas: [
+        <>
+          Al pagar ve 3 líneas: <b>{lab.producto}</b>, <b>{lab.envio}</b> y <b>{lab.comision}</b>.
+        </>,
+        <>
+          La tarifa de servicio va en <b>{lab[sf.group]}</b> y la comisión de pago en <b>{lab[draft.gateways.group]}</b>.
+        </>,
+      ],
+    },
+  ];
+
+  return (
+    <>
+      <div className="cobros-resumen">
+        {tarjetas.map((t) => (
+          <article key={t.pestana} className="cobros-resumen__tarjeta">
+            <header>
+              <h3>{t.titulo}</h3>
+              <button type="button" className="btn btn--secondary" onClick={() => onIr(t.pestana)}>
+                Cambiar
+              </button>
+            </header>
+            <ul>
+              {t.lineas.map((l, i) => (
+                <li key={i}>{l}</li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+      <div className="cobros-resumen__probar">
+        <span>¿Quieres ver cuánto pagaría un cliente con estos valores?</span>
+        <button type="button" className="btn btn--primary" onClick={() => onIr('probar')}>
+          Probar un pedido
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** Opciones que casi nunca se tocan: quedan cerradas para no recargar la pantalla. */
+function MasOpciones({ titulo = 'Más opciones', children }: { titulo?: string; children: ReactNode }) {
+  return (
+    <details className="cobros-mas">
+      <summary>{titulo}</summary>
+      <div className="cobros-mas__cuerpo">{children}</div>
+    </details>
+  );
+}
+
 export function PricingAdminPage() {
   const portal = useContext(PortalContext);
   const [datos, setDatos] = useState<PricingConfigResponse | null>(null);
   const [draft, setDraft] = useState<PricingConfig | null>(null);
   const [branches, setBranches] = useState<BranchOption[]>([]);
-  const [pestana, setPestana] = useState<Pestana>('simulador');
+  const [pestana, setPestana] = useState<Pestana>('resumen');
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
@@ -534,6 +711,13 @@ export function PricingAdminPage() {
   }, [cargar]);
 
   const sucio = useMemo(() => !!datos && !!draft && JSON.stringify(datos.config) !== JSON.stringify(draft), [datos, draft]);
+
+  const areasCambiadas = useMemo<Area[]>(() => {
+    if (!datos || !draft || !sucio) return [];
+    const a = porArea(datos.config);
+    const b = porArea(draft);
+    return (Object.keys(a) as Area[]).filter((k) => a[k] !== b[k]);
+  }, [datos, draft, sucio]);
 
   const negocios = useMemo(() => {
     const m = new Map<string, string>();
@@ -575,50 +759,21 @@ export function PricingAdminPage() {
 
   const coverage = datos?.coverage?.points ?? [];
   const costos = datos?.gateway_costs;
+  const marca = (a: Area) => (areasCambiadas.includes(a) ? 'sin guardar' : undefined);
 
   return (
     <AdminPageFrame
       title="Cobros"
-      description="Todo lo que ACME le cobra al cliente: tarifa, condición en productos, envío por zonas del mapa, varios locales, IGV y pasarelas. El cliente solo ve producto, envío y comisión."
+      description="Cuánto paga el cliente y cuánto gana ACME. Mira el resumen, cambia lo que necesites y pruébalo con un pedido antes de guardar."
       breadcrumbs={[{ label: 'Admin', to: AppRoutes.portal.admin.root }, { label: 'Cobros' }]}
       contextItems={[]}
-      actions={
-        <>
-          {sucio ? (
-            <input
-              className="cobros-motivo"
-              placeholder="Motivo del cambio (queda en el historial)"
-              value={motivo}
-              maxLength={500}
-              onChange={(e) => setMotivo(e.target.value)}
-            />
-          ) : null}
-          <button type="button" className="btn btn--ghost" disabled={!sucio || guardando} onClick={() => datos && setDraft(clonar(datos.config))}>
-            Descartar cambios
-          </button>
-          <button
-            type="button"
-            className="btn btn--secondary"
-            disabled={!datos || guardando}
-            onClick={() => {
-              if (datos && window.confirm('¿Volver a los valores de siempre? Se aplican recién al guardar.')) setDraft(clonar(datos.defaults));
-            }}
-          >
-            Valores de siempre
-          </button>
-          <button type="button" className="btn btn--primary" disabled={!sucio || guardando} onClick={() => void guardar()}>
-            {guardando ? 'Guardando…' : 'Guardar cambios'}
-          </button>
-        </>
-      }
     >
       <div className="cobros-estado">
-        <StatusPill label={sucio ? 'Cambios sin guardar' : 'Sin cambios'} tone={sucio ? 'warning' : 'success'} />
         {datos ? (
           <span>
             {datos.saved && datos.updated_at
-              ? `${datos.version_id ? `Versión ${datos.version_id} vigente. ` : ''}Última vez guardado: ${new Date(datos.updated_at).toLocaleString('es-PE')}`
-              : 'Aún no se guardó nada: se cobra con los valores de siempre.'}
+              ? `${datos.version_id ? `Versión ${datos.version_id} vigente · ` : ''}guardada el ${new Date(datos.updated_at).toLocaleString('es-PE')}`
+              : 'Aún no se guardó nada: se cobra con los valores de fábrica.'}
           </span>
         ) : null}
         {aviso ? <StatusPill label={aviso} tone="success" /> : null}
@@ -633,181 +788,198 @@ export function PricingAdminPage() {
             activeTabId={pestana}
             onChange={(id) => setPestana(id as Pestana)}
             tabs={[
-              { id: 'simulador', label: 'Simulador' },
-              { id: 'tarifa', label: 'Tarifa de servicio' },
-              { id: 'productos', label: 'Productos y negocios' },
-              { id: 'envio', label: 'Envío y mapa' },
-              { id: 'igv', label: 'IGV' },
-              { id: 'pasarelas', label: 'Pasarelas' },
-              { id: 'cliente', label: 'Lo que ve el cliente' },
+              { id: 'resumen', label: 'Resumen' },
+              { id: 'acme', label: 'Ganancia de ACME', badge: marca('acme') },
+              { id: 'envio', label: 'Envío', badge: marca('envio') },
+              { id: 'pagos', label: 'Pagos e IGV', badge: marca('pagos') },
+              { id: 'cliente', label: 'Lo que ve el cliente', badge: marca('cliente') },
+              { id: 'probar', label: 'Probar un pedido' },
               { id: 'historial', label: 'Historial' },
             ]}
           />
 
+          {pestana === 'resumen' ? <Resumen draft={draft} onIr={setPestana} /> : null}
+
           {pestana === 'historial' ? (
-            <Historial
-              key={historialClave}
-              sucio={sucio}
-              onRestaurado={async (v) => {
-                await cargar();
-                setAviso(`Se volvió a esa configuración. Quedó como versión ${v}.`);
-                setTimeout(() => setAviso(null), 6000);
-              }}
-            />
-          ) : null}
-
-          {pestana === 'simulador' ? <Simulador draft={draft} coverage={coverage} branches={branches} /> : null}
-
-          {pestana === 'tarifa' ? (
-            <SectionCard title="Tarifa de servicio" description="Lo que ACME cobra por comprar con la app. Elige sobre qué monto se calcula y sus porcentajes.">
-              <CheckboxField label="Cobrar tarifa de servicio" checked={draft.service_fee.enabled} onChange={(e) => editar((c) => void (c.service_fee.enabled = e.target.checked))} />
-              <Bloque label="Se calcula sobre" hint="Puedes marcar varios: por ejemplo, productos y envío.">
-                <div className="cobros-checks">
-                  {(
-                    [
-                      ['products', 'Los productos'],
-                      ['delivery', 'El envío de la moto'],
-                      ['multi_store', 'El recargo por varios locales'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <CheckboxField
-                      key={k}
-                      label={label}
-                      checked={draft.service_fee.base.includes(k)}
-                      onChange={(e) =>
-                        editar((c) => {
-                          const set = new Set(c.service_fee.base);
-                          if (e.target.checked) set.add(k);
-                          else set.delete(k);
-                          c.service_fee.base = [...set];
-                        })
-                      }
-                    />
-                  ))}
-                </div>
-              </Bloque>
-              <Fila>
-                <FieldGroup label="El tramo lo decide">
-                  <SelectField
-                    value={draft.service_fee.tier_by}
-                    onChange={(e) => editar((c) => void (c.service_fee.tier_by = e.target.value as 'products' | 'base'))}
-                    options={[
-                      { value: 'base', label: 'El mismo monto sobre el que se cobra' },
-                      { value: 'products', label: 'Lo que suman los productos' },
-                    ]}
-                  />
-                </FieldGroup>
-                <FieldGroup label="Cómo se aplican los tramos">
-                  <SelectField
-                    value={draft.service_fee.tier_mode}
-                    onChange={(e) => editar((c) => void (c.service_fee.tier_mode = e.target.value as 'whole' | 'progressive'))}
-                    options={[
-                      { value: 'whole', label: 'El % del tramo va sobre todo (S/ 150 → 8% de 150)' },
-                      { value: 'progressive', label: 'Escalonado (12% de 100 + 8% de los 50 que pasan)' },
-                    ]}
-                  />
-                </FieldGroup>
-              </Fila>
-              <div className="cobros-tabla">
-                <div className="cobros-tabla__cab cobros-tabla__cab--3">
-                  <span>Hasta (S/)</span>
-                  <span>Porcentaje</span>
-                  <span />
-                </div>
-                {draft.service_fee.tiers.map((t, i) => {
-                  const ultimo = i === draft.service_fee.tiers.length - 1;
-                  return (
-                    <div key={i} className="cobros-tabla__fila cobros-tabla__fila--3">
-                      {ultimo ? (
-                        <span className="cobros-tenue">{i === 0 ? 'Cualquier monto' : `Más de S/ ${draft.service_fee.tiers[i - 1].up_to}`}</span>
-                      ) : (
-                        <Soles value={t.up_to ?? 0} onChange={(v) => editar((c) => void (c.service_fee.tiers[i].up_to = v))} step={10} />
-                      )}
-                      <Porcentaje value={t.rate} onChange={(v) => editar((c) => void (c.service_fee.tiers[i].rate = v))} />
-                      <button
-                        type="button"
-                        className="btn btn--ghost"
-                        disabled={draft.service_fee.tiers.length === 1}
-                        onClick={() =>
-                          editar((c) => {
-                            c.service_fee.tiers.splice(i, 1);
-                            c.service_fee.tiers[c.service_fee.tiers.length - 1].up_to = null;
-                          })
-                        }
-                      >
-                        Quitar
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <div>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  onClick={() =>
-                    editar((c) => {
-                      const t = c.service_fee.tiers;
-                      const prev = t.length > 1 ? t[t.length - 2].up_to ?? 0 : 0;
-                      t[t.length - 1].up_to = prev + 100;
-                      t.push({ up_to: null, rate: t[t.length - 1].rate });
-                    })
-                  }
-                >
-                  Añadir tramo
-                </button>
-              </div>
-              <Fila>
-                <FieldGroup label="Monto fijo por pedido" hint="Se suma a la tarifa.">
-                  <Soles value={draft.service_fee.fixed} onChange={(v) => editar((c) => void (c.service_fee.fixed = v))} />
-                </FieldGroup>
-                <FieldGroup label="Tarifa mínima" hint="0 = sin mínimo.">
-                  <Soles value={draft.service_fee.min} onChange={(v) => editar((c) => void (c.service_fee.min = v))} />
-                </FieldGroup>
-                <FieldGroup label="Tarifa máxima" hint="0 = sin tope.">
-                  <Soles value={draft.service_fee.max} onChange={(v) => editar((c) => void (c.service_fee.max = v))} />
-                </FieldGroup>
-              </Fila>
-              <Bloque label="Categorías que no pagan tarifa" hint="Se compara sin mayúsculas ni tildes. Ej.: Bebidas ACME.">
-                <div className="cobros-chips">
-                  {draft.service_fee.exempt_categories.map((cat) => (
-                    <span key={cat} className="cobros-chip">
-                      {cat}
-                      <button type="button" onClick={() => editar((c) => void (c.service_fee.exempt_categories = c.service_fee.exempt_categories.filter((x) => x !== cat)))}>
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    className="cobros-chip-input"
-                    placeholder="Añadir categoría y Enter"
-                    value={nuevaCategoria}
-                    onChange={(e) => setNuevaCategoria(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && nuevaCategoria.trim()) {
-                        e.preventDefault();
-                        const v = nuevaCategoria.trim();
-                        editar((c) => void (c.service_fee.exempt_categories = [...new Set([...c.service_fee.exempt_categories, v])]));
-                        setNuevaCategoria('');
-                      }
-                    }}
-                  />
-                </div>
-              </Bloque>
-              <CheckboxField
-                label="Si el pedido es solo de esas categorías, igual paga la tarifa sobre todo (mantenimiento)"
-                checked={draft.service_fee.exempt_only_orders_pay}
-                onChange={(e) => editar((c) => void (c.service_fee.exempt_only_orders_pay = e.target.checked))}
-              />
-              <Grupo value={draft.service_fee.group} onChange={(v) => editar((c) => void (c.service_fee.group = v))} />
-            </SectionCard>
-          ) : null}
-
-          {pestana === 'productos' ? (
             <>
+              <Historial
+                key={historialClave}
+                sucio={sucio}
+                onRestaurado={async (v) => {
+                  await cargar();
+                  setAviso(`Se volvió a esa configuración. Quedó como versión ${v}.`);
+                  setTimeout(() => setAviso(null), 6000);
+                }}
+              />
+              <SectionCard title="Valores de fábrica" description="Pone en pantalla los valores con los que ACME empezó. No se aplican hasta que guardes.">
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    disabled={guardando}
+                    onClick={() => {
+                      if (window.confirm('¿Poner los valores de fábrica? Se aplican recién al guardar.')) setDraft(clonar(datos.defaults));
+                    }}
+                  >
+                    Poner valores de fábrica
+                  </button>
+                </div>
+              </SectionCard>
+            </>
+          ) : null}
+
+          {pestana === 'probar' ? <Simulador draft={draft} coverage={coverage} branches={branches} /> : null}
+
+          {pestana === 'acme' ? (
+            <>
+              <SectionCard title="Tarifa de servicio" description="Lo que ACME cobra por cada compra con la app.">
+                <CheckboxField label="Cobrar tarifa de servicio" checked={draft.service_fee.enabled} onChange={(e) => editar((c) => void (c.service_fee.enabled = e.target.checked))} />
+                {draft.service_fee.enabled ? (
+                  <>
+                    <Bloque label="Se calcula sobre">
+                      <div className="cobros-checks">
+                        {(
+                          [
+                            ['products', 'Los productos'],
+                            ['delivery', 'El envío de la moto'],
+                            ['multi_store', 'El recargo por varios locales'],
+                          ] as const
+                        ).map(([k, label]) => (
+                          <CheckboxField
+                            key={k}
+                            label={label}
+                            checked={draft.service_fee.base.includes(k)}
+                            onChange={(e) =>
+                              editar((c) => {
+                                const set = new Set(c.service_fee.base);
+                                if (e.target.checked) set.add(k);
+                                else set.delete(k);
+                                c.service_fee.base = [...set];
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
+                    </Bloque>
+                    <Bloque label="Porcentaje según el monto" hint="Pedidos más grandes pueden pagar un porcentaje menor.">
+                      <div className="cobros-tabla cobros-tabla--angosta">
+                        {draft.service_fee.tiers.map((t, i) => {
+                          const ultimo = i === draft.service_fee.tiers.length - 1;
+                          return (
+                            <div key={i} className="cobros-tabla__fila cobros-tabla__fila--3">
+                              {ultimo ? (
+                                <span className="cobros-tenue">{i === 0 ? 'Cualquier monto' : `Más de S/ ${draft.service_fee.tiers[i - 1].up_to}`}</span>
+                              ) : (
+                                <Soles value={t.up_to ?? 0} onChange={(v) => editar((c) => void (c.service_fee.tiers[i].up_to = v))} step={10} />
+                              )}
+                              <Porcentaje value={t.rate} onChange={(v) => editar((c) => void (c.service_fee.tiers[i].rate = v))} />
+                              <button
+                                type="button"
+                                className="btn btn--ghost"
+                                disabled={draft.service_fee.tiers.length === 1}
+                                onClick={() =>
+                                  editar((c) => {
+                                    c.service_fee.tiers.splice(i, 1);
+                                    c.service_fee.tiers[c.service_fee.tiers.length - 1].up_to = null;
+                                  })
+                                }
+                              >
+                                Quitar
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          onClick={() =>
+                            editar((c) => {
+                              const t = c.service_fee.tiers;
+                              const prev = t.length > 1 ? t[t.length - 2].up_to ?? 0 : 0;
+                              t[t.length - 1].up_to = prev + 100;
+                              t.push({ up_to: null, rate: t[t.length - 1].rate });
+                            })
+                          }
+                        >
+                          + Añadir tramo
+                        </button>
+                      </div>
+                    </Bloque>
+                    <Bloque label="Categorías que no pagan tarifa" hint="Ej.: Bebidas ACME. No importan mayúsculas ni tildes.">
+                      <div className="cobros-chips">
+                        {draft.service_fee.exempt_categories.map((cat) => (
+                          <span key={cat} className="cobros-chip">
+                            {cat}
+                            <button type="button" onClick={() => editar((c) => void (c.service_fee.exempt_categories = c.service_fee.exempt_categories.filter((x) => x !== cat)))}>
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                        <input
+                          className="cobros-chip-input"
+                          placeholder="Añadir categoría y Enter"
+                          value={nuevaCategoria}
+                          onChange={(e) => setNuevaCategoria(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && nuevaCategoria.trim()) {
+                              e.preventDefault();
+                              const v = nuevaCategoria.trim();
+                              editar((c) => void (c.service_fee.exempt_categories = [...new Set([...c.service_fee.exempt_categories, v])]));
+                              setNuevaCategoria('');
+                            }
+                          }}
+                        />
+                      </div>
+                    </Bloque>
+                    <MasOpciones titulo="Más opciones de la tarifa (fijo, mínimo, tope, cómo se aplican los tramos)">
+                      <Fila>
+                        <FieldGroup label="Monto fijo por pedido" hint="Se suma a la tarifa.">
+                          <Soles value={draft.service_fee.fixed} onChange={(v) => editar((c) => void (c.service_fee.fixed = v))} />
+                        </FieldGroup>
+                        <FieldGroup label="Tarifa mínima" hint="0 = sin mínimo.">
+                          <Soles value={draft.service_fee.min} onChange={(v) => editar((c) => void (c.service_fee.min = v))} />
+                        </FieldGroup>
+                        <FieldGroup label="Tarifa máxima" hint="0 = sin tope.">
+                          <Soles value={draft.service_fee.max} onChange={(v) => editar((c) => void (c.service_fee.max = v))} />
+                        </FieldGroup>
+                      </Fila>
+                      <Fila>
+                        <FieldGroup label="El tramo lo decide">
+                          <SelectField
+                            value={draft.service_fee.tier_by}
+                            onChange={(e) => editar((c) => void (c.service_fee.tier_by = e.target.value as 'products' | 'base'))}
+                            options={[
+                              { value: 'base', label: 'El mismo monto sobre el que se cobra' },
+                              { value: 'products', label: 'Lo que suman los productos' },
+                            ]}
+                          />
+                        </FieldGroup>
+                        <FieldGroup label="Cómo se aplican los tramos">
+                          <SelectField
+                            value={draft.service_fee.tier_mode}
+                            onChange={(e) => editar((c) => void (c.service_fee.tier_mode = e.target.value as 'whole' | 'progressive'))}
+                            options={[
+                              { value: 'whole', label: 'El % del tramo va sobre todo (S/ 150 → 8% de 150)' },
+                              { value: 'progressive', label: 'Escalonado (12% de 100 + 8% de los 50 que pasan)' },
+                            ]}
+                          />
+                        </FieldGroup>
+                      </Fila>
+                      <CheckboxField
+                        label="Si el pedido es solo de categorías sin tarifa, igual paga la tarifa sobre todo (mantenimiento)"
+                        checked={draft.service_fee.exempt_only_orders_pay}
+                        onChange={(e) => editar((c) => void (c.service_fee.exempt_only_orders_pay = e.target.checked))}
+                      />
+                    </MasOpciones>
+                  </>
+                ) : null}
+              </SectionCard>
+
               <SectionCard
-                title="Condición en el precio de los productos"
-                description="Ganancia de ACME puesta dentro del producto. El local recibe su precio completo; la diferencia es de ACME. 0 = no se usa."
+                title="Ganancia dentro del precio del producto"
+                description="ACME sube el precio que ve el cliente; el local recibe su precio completo. Déjalo en 0 si no lo usas."
               >
                 <Fila>
                   <FieldGroup label="Porcentaje sobre cada producto">
@@ -817,16 +989,16 @@ export function PricingAdminPage() {
                     <Soles value={draft.product_markup.fixed_per_unit} onChange={(v) => editar((c) => void (c.product_markup.fixed_per_unit = v))} />
                   </FieldGroup>
                 </Fila>
-                <Grupo value={draft.product_markup.group} onChange={(v) => editar((c) => void (c.product_markup.group = v))} />
-                <Nota>Las categorías exentas de tarifa (Bebidas ACME) tampoco llevan esta condición.</Nota>
+                <Nota>Las categorías sin tarifa (Bebidas ACME) tampoco llevan este aumento.</Nota>
               </SectionCard>
-              <SectionCard title="Reglas por negocio" description="Para un negocio en particular: su propia condición, su propia tarifa o sin tarifa. Lo que dejes vacío usa la regla general.">
+
+              <SectionCard title="Excepciones por negocio" description="Un negocio puede tener su propio porcentaje o no pagar tarifa. Lo que dejes vacío usa lo general.">
                 {draft.merchant_rules.length ? (
                   <div className="cobros-tabla">
                     <div className="cobros-tabla__cab cobros-tabla__cab--6">
                       <span>Negocio</span>
-                      <span>Condición %</span>
-                      <span>Condición S/ por unidad</span>
+                      <span>Aumento %</span>
+                      <span>Aumento S/ por unidad</span>
                       <span>Tarifa propia %</span>
                       <span>Sin tarifa</span>
                       <span />
@@ -848,43 +1020,40 @@ export function PricingAdminPage() {
                     })}
                   </div>
                 ) : (
-                  <Nota>Ningún negocio tiene reglas propias.</Nota>
+                  <Nota>Ningún negocio tiene excepciones: todos usan lo general.</Nota>
                 )}
-                <Fila>
-                  <FieldGroup label="Añadir negocio">
-                    <SelectField
-                      value={negocioNuevo}
-                      onChange={(e) => setNegocioNuevo(e.target.value)}
-                      options={[
-                        { value: '', label: 'Elige un negocio' },
-                        ...negocios.filter((n) => !draft.merchant_rules.some((r) => r.merchant_id === n.value)),
-                      ]}
-                    />
-                  </FieldGroup>
-                  <div style={{ alignSelf: 'end' }}>
-                    <button
-                      type="button"
-                      className="btn btn--secondary"
-                      disabled={!negocioNuevo}
-                      onClick={() => {
-                        const n = negocios.find((x) => x.value === negocioNuevo);
-                        editar((c) =>
-                          void c.merchant_rules.push({
-                            merchant_id: negocioNuevo,
-                            name: n?.label ?? '',
-                            markup_rate: null,
-                            markup_fixed_per_unit: null,
-                            service_fee_rate: null,
-                            service_fee_exempt: false,
-                          }),
-                        );
-                        setNegocioNuevo('');
-                      }}
-                    >
-                      Añadir regla
-                    </button>
-                  </div>
-                </Fila>
+                <div className="cobros-agregar">
+                  <SelectField
+                    value={negocioNuevo}
+                    style={{ width: 'auto', flex: '1 1 260px', maxWidth: 420 }}
+                    onChange={(e) => setNegocioNuevo(e.target.value)}
+                    options={[
+                      { value: '', label: 'Elige un negocio para darle una excepción' },
+                      ...negocios.filter((n) => !draft.merchant_rules.some((r) => r.merchant_id === n.value)),
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    disabled={!negocioNuevo}
+                    onClick={() => {
+                      const n = negocios.find((x) => x.value === negocioNuevo);
+                      editar((c) =>
+                        void c.merchant_rules.push({
+                          merchant_id: negocioNuevo,
+                          name: n?.label ?? '',
+                          markup_rate: null,
+                          markup_fixed_per_unit: null,
+                          service_fee_rate: null,
+                          service_fee_exempt: false,
+                        }),
+                      );
+                      setNegocioNuevo('');
+                    }}
+                  >
+                    Añadir
+                  </button>
+                </div>
               </SectionCard>
             </>
           ) : null}
@@ -892,171 +1061,106 @@ export function PricingAdminPage() {
           {pestana === 'envio' ? (
             <>
               <SectionCard
-                title="Precio de envío por partes del mapa"
-                description="Cada número es un punto de referencia con su precio. El cliente paga el del punto más cercano; si el local está en una zona más cara, se cobra el mayor."
+                title="Precio del envío en el mapa"
+                description="Cada número es un punto con su precio. El cliente paga el del punto más cercano a su casa; si el local está en una zona más cara, se cobra el mayor."
                 actions={
-                  <button type="button" className={`btn ${agregando ? 'btn--primary' : 'btn--secondary'}`} onClick={() => setAgregando((v) => !v)}>
-                    {agregando ? 'Toca el mapa para poner el punto' : 'Añadir punto'}
-                  </button>
+                  draft.delivery.sector_pricing.enabled ? (
+                    <button type="button" className={`btn ${agregando ? 'btn--primary' : 'btn--secondary'}`} onClick={() => setAgregando((v) => !v)}>
+                      {agregando ? 'Toca el mapa para poner el punto' : 'Añadir punto'}
+                    </button>
+                  ) : undefined
                 }
               >
                 <CheckboxField
-                  label="Usar precios por puntos del mapa dentro de la ciudad"
+                  label="Usar los precios del mapa (si lo apagas, se cobra por distancia)"
                   checked={draft.delivery.sector_pricing.enabled}
                   onChange={(e) => editar((c) => void (c.delivery.sector_pricing.enabled = e.target.checked))}
                 />
-                <PricingMap
-                  points={draft.delivery.sector_pricing.points}
-                  coverage={coverage}
-                  selected={punto}
-                  onPointClick={(i) => {
-                    setPunto(i);
-                    setAgregando(false);
-                  }}
-                  onMapClick={(pos) => {
-                    if (!agregando) return;
-                    editar((c) =>
-                      void c.delivery.sector_pricing.points.push({
-                        ...pos,
-                        fee: draft.delivery.sector_pricing.center_fee,
-                        sector: punto != null ? draft.delivery.sector_pricing.points[punto]?.sector ?? 'Nuevo sector' : 'Nuevo sector',
-                        source: 'admin',
-                      }),
-                    );
-                    setPunto(draft.delivery.sector_pricing.points.length);
-                    setAgregando(false);
-                  }}
-                />
-                {punto != null && draft.delivery.sector_pricing.points[punto] ? (
-                  <div className="cobros-punto">
-                    <strong>Punto elegido</strong>
-                    <FieldGroup label="Precio de envío">
-                      <Soles
-                        value={draft.delivery.sector_pricing.points[punto].fee}
-                        onChange={(v) => editar((c) => void (c.delivery.sector_pricing.points[punto].fee = v))}
-                        step={0.5}
-                      />
-                    </FieldGroup>
-                    <FieldGroup label="Sector">
-                      <input
-                        className="cobros-texto"
-                        value={draft.delivery.sector_pricing.points[punto].sector}
-                        onChange={(e) => editar((c) => void (c.delivery.sector_pricing.points[punto].sector = e.target.value))}
-                      />
-                    </FieldGroup>
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={() => {
-                        editar((c) => void c.delivery.sector_pricing.points.splice(punto, 1));
-                        setPunto(null);
+                {draft.delivery.sector_pricing.enabled ? (
+                  <>
+                    <PricingMap
+                      points={draft.delivery.sector_pricing.points}
+                      coverage={coverage}
+                      selected={punto}
+                      onPointClick={(i) => {
+                        setPunto(i);
+                        setAgregando(false);
                       }}
-                    >
-                      Borrar punto
-                    </button>
-                  </div>
-                ) : (
-                  <Nota>Toca un número del mapa para cambiar su precio o borrarlo.</Nota>
-                )}
-                <Bloque label="Cambiar un sector completo" hint="Cambia el precio de todos los puntos de ese sector a la vez.">
-                  <div className="cobros-sectores">
-                    {sectores.map((s) => (
-                      <div key={s.sector} className="cobros-sector">
-                        <i style={{ background: colorDePrecio(s.fee ?? s.hasta, sectores[0]?.min ?? 0, sectores[0]?.max ?? 0) }} />
-                        <span>
-                          {s.sector} <em>({s.count} puntos)</em>
-                        </span>
-                        <Opcional
-                          value={s.fee}
-                          placeholder={`${s.desde}–${s.hasta}`}
-                          onChange={(v) =>
-                            v != null && editar((c) => c.delivery.sector_pricing.points.forEach((p) => p.sector === s.sector && (p.fee = v)))
-                          }
-                        />
-                        {s.fee == null ? <em className="cobros-tenue">precios distintos ({s.desde} a {s.hasta}); escribe uno para igualarlos</em> : null}
-                      </div>
-                    ))}
-                  </div>
-                </Bloque>
-              </SectionCard>
-              <SectionCard title="Zonas por distancia" description="Se usan cuando no hay coordenadas del cliente o los precios por mapa están apagados.">
-                <div className="cobros-tabla">
-                  <div className="cobros-tabla__cab cobros-tabla__cab--3">
-                    <span>Zona</span>
-                    <span>Hasta km</span>
-                    <span>Precio</span>
-                  </div>
-                  {draft.delivery.zones.map((z, i) => (
-                    <div key={z.code} className="cobros-tabla__fila cobros-tabla__fila--3">
-                      <span>
-                        <strong>{z.label ?? `Zona ${z.code}`}</strong> <em className="cobros-tenue">{z.name}</em>
-                      </span>
-                      {z.code === 'D' ? (
-                        <span className="cobros-tenue">Fuera de ciudad</span>
-                      ) : (
-                        <Numero value={z.max_distance_km ?? 0} step={0.5} sufijo="km" onChange={(v) => editar((c) => void (c.delivery.zones[i].max_distance_km = v))} />
-                      )}
-                      <Soles value={z.base_fee} step={0.5} onChange={(v) => editar((c) => void (c.delivery.zones[i].base_fee = v))} />
-                    </div>
-                  ))}
-                </div>
-                <Fila>
-                  <FieldGroup label="Fuera de la ciudad: base">
-                    <Soles value={draft.delivery.outside_city.base_fee} onChange={(v) => editar((c) => void (c.delivery.outside_city.base_fee = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Fuera de la ciudad: por km">
-                    <Soles value={draft.delivery.outside_city.cost_per_km} onChange={(v) => editar((c) => void (c.delivery.outside_city.cost_per_km = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Redondear el envío a" hint="0 = sin redondeo.">
-                    <Soles value={draft.delivery.rounding_increment} step={0.1} onChange={(v) => editar((c) => void (c.delivery.rounding_increment = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Redondeo">
-                    <SelectField
-                      value={draft.delivery.rounding_mode}
-                      onChange={(e) => editar((c) => void (c.delivery.rounding_mode = e.target.value as 'nearest'))}
-                      options={[
-                        { value: 'nearest', label: 'Al más cercano' },
-                        { value: 'up', label: 'Hacia arriba' },
-                        { value: 'down', label: 'Hacia abajo' },
-                      ]}
+                      onMapClick={(pos) => {
+                        if (!agregando) return;
+                        editar((c) =>
+                          void c.delivery.sector_pricing.points.push({
+                            ...pos,
+                            fee: draft.delivery.sector_pricing.center_fee,
+                            sector: punto != null ? draft.delivery.sector_pricing.points[punto]?.sector ?? 'Nuevo sector' : 'Nuevo sector',
+                            source: 'admin',
+                          }),
+                        );
+                        setPunto(draft.delivery.sector_pricing.points.length);
+                        setAgregando(false);
+                      }}
                     />
-                  </FieldGroup>
-                </Fila>
+                    {punto != null && draft.delivery.sector_pricing.points[punto] ? (
+                      <div className="cobros-punto">
+                        <strong>Punto elegido</strong>
+                        <FieldGroup label="Precio de envío">
+                          <Soles
+                            value={draft.delivery.sector_pricing.points[punto].fee}
+                            onChange={(v) => editar((c) => void (c.delivery.sector_pricing.points[punto].fee = v))}
+                            step={0.5}
+                          />
+                        </FieldGroup>
+                        <FieldGroup label="Sector">
+                          <input
+                            className="cobros-texto"
+                            value={draft.delivery.sector_pricing.points[punto].sector}
+                            onChange={(e) => editar((c) => void (c.delivery.sector_pricing.points[punto].sector = e.target.value))}
+                          />
+                        </FieldGroup>
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          onClick={() => {
+                            editar((c) => void c.delivery.sector_pricing.points.splice(punto, 1));
+                            setPunto(null);
+                          }}
+                        >
+                          Borrar punto
+                        </button>
+                      </div>
+                    ) : (
+                      <Nota>Toca un número del mapa para cambiar su precio o borrarlo.</Nota>
+                    )}
+                    <MasOpciones titulo={`Cambiar el precio de un sector completo (${sectores.length} sectores)`}>
+                      <div className="cobros-sectores">
+                        {sectores.map((s) => (
+                          <div key={s.sector} className="cobros-sector">
+                            <i style={{ background: colorDePrecio(s.fee ?? s.hasta, sectores[0]?.min ?? 0, sectores[0]?.max ?? 0) }} />
+                            <span>
+                              {s.sector} <em>({s.count} puntos)</em>
+                            </span>
+                            <Opcional
+                              value={s.fee}
+                              placeholder={`${s.desde}–${s.hasta}`}
+                              onChange={(v) =>
+                                v != null && editar((c) => c.delivery.sector_pricing.points.forEach((p) => p.sector === s.sector && (p.fee = v)))
+                              }
+                            />
+                            {s.fee == null ? <em className="cobros-tenue">precios distintos ({s.desde} a {s.hasta}); escribe uno para igualarlos</em> : null}
+                          </div>
+                        ))}
+                      </div>
+                    </MasOpciones>
+                  </>
+                ) : null}
               </SectionCard>
-              <SectionCard title="Recargos del envío">
-                <Fila>
-                  <FieldGroup label="Express">
-                    <Porcentaje value={draft.delivery.service_surcharges.express ?? 0} onChange={(v) => editar((c) => void (c.delivery.service_surcharges.express = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Zona alta o difícil">
-                    <Soles value={draft.delivery.difficult_zone_fee} onChange={(v) => editar((c) => void (c.delivery.difficult_zone_fee = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Espera o segunda visita">
-                    <Soles value={draft.delivery.wait_or_second_visit_fee} onChange={(v) => editar((c) => void (c.delivery.wait_or_second_visit_fee = v))} />
-                  </FieldGroup>
-                </Fila>
-                <Fila>
-                  <FieldGroup label="Peso incluido">
-                    <Numero value={draft.delivery.weight.included_kg} sufijo="kg" onChange={(v) => editar((c) => void (c.delivery.weight.included_kg = v))} />
-                  </FieldGroup>
-                  <FieldGroup label="Cada">
-                    <Numero value={draft.delivery.weight.step_kg} sufijo="kg" step={0.5} onChange={(v) => editar((c) => void (c.delivery.weight.step_kg = Math.max(0.01, v)))} />
-                  </FieldGroup>
-                  <FieldGroup label="se cobra">
-                    <Soles value={draft.delivery.weight.fee_per_step} onChange={(v) => editar((c) => void (c.delivery.weight.fee_per_step = v))} />
-                  </FieldGroup>
-                </Fila>
-                <Grupo value={draft.delivery.group} onChange={(v) => editar((c) => void (c.delivery.group = v))} />
-              </SectionCard>
-              <SectionCard
-                title="Pedido con 2 o más locales"
-                description="Por cada local extra se suma un porcentaje del envío, acumulado. La cantidad de filas fija cuántos locales se pueden juntar."
-              >
-                <div className="cobros-tabla">
+
+              <SectionCard title="Pedidos de 2 o más locales" description="Por cada local extra, el envío sube un porcentaje.">
+                <div className="cobros-tabla cobros-tabla--angosta">
                   {draft.multi_store.rates.map((rate, i) => (
                     <div key={i} className="cobros-tabla__fila cobros-tabla__fila--3">
                       <span>
-                        {i + 2}° local <em className="cobros-tenue">(acumulado {r2(draft.multi_store.rates.slice(0, i + 1).reduce((a, b) => a + b, 0) * 100)}%)</em>
+                        {i + 2}° local <em className="cobros-tenue">(en total +{r2(draft.multi_store.rates.slice(0, i + 1).reduce((a, b) => a + b, 0) * 100)}%)</em>
                       </span>
                       <Porcentaje value={rate} onChange={(v) => editar((c) => void (c.multi_store.rates[i] = v))} />
                       <button
@@ -1070,115 +1174,189 @@ export function PricingAdminPage() {
                     </div>
                   ))}
                 </div>
-                <Fila>
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn--secondary"
-                      disabled={draft.multi_store.rates.length + 1 >= MAX_CART_BRANCHES}
-                      onClick={() => editar((c) => void c.multi_store.rates.push(c.multi_store.rates[c.multi_store.rates.length - 1] ?? 0.1))}
-                    >
-                      Permitir un local más
-                    </button>
-                  </div>
+                <div className="cobros-agregar">
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    disabled={draft.multi_store.rates.length + 1 >= MAX_CART_BRANCHES}
+                    onClick={() => editar((c) => void c.multi_store.rates.push(c.multi_store.rates[c.multi_store.rates.length - 1] ?? 0.1))}
+                  >
+                    + Permitir un local más
+                  </button>
                   <Nota>
-                    Máximo por pedido: {draft.multi_store.rates.length + 1} locales. La web y la app aceptan hasta {MAX_CART_BRANCHES}; para más hay que
-                    actualizarlas.
+                    Hoy se juntan hasta {draft.multi_store.rates.length + 1} locales por pedido (la web y la app aceptan hasta {MAX_CART_BRANCHES}).
                   </Nota>
-                </Fila>
+                </div>
+                <MasOpciones titulo="Tope del recargo">
+                  <Fila>
+                    <FieldGroup label="Tope del recargo" hint="0 = sin tope.">
+                      <Soles value={draft.multi_store.max_amount} onChange={(v) => editar((c) => void (c.multi_store.max_amount = v))} />
+                    </FieldGroup>
+                  </Fila>
+                </MasOpciones>
+              </SectionCard>
+
+              <SectionCard title="Recargos" description="Se suman al envío en casos especiales.">
                 <Fila>
-                  <FieldGroup label="Tope del recargo" hint="0 = sin tope.">
-                    <Soles value={draft.multi_store.max_amount} onChange={(v) => editar((c) => void (c.multi_store.max_amount = v))} />
+                  <FieldGroup label="Express">
+                    <Porcentaje value={draft.delivery.service_surcharges.express ?? 0} onChange={(v) => editar((c) => void (c.delivery.service_surcharges.express = v))} />
                   </FieldGroup>
-                  <Grupo value={draft.multi_store.group} onChange={(v) => editar((c) => void (c.multi_store.group = v))} />
+                  <FieldGroup label="Zona alta o difícil">
+                    <Soles value={draft.delivery.difficult_zone_fee} onChange={(v) => editar((c) => void (c.delivery.difficult_zone_fee = v))} />
+                  </FieldGroup>
+                  <FieldGroup label="Espera o segunda visita">
+                    <Soles value={draft.delivery.wait_or_second_visit_fee} onChange={(v) => editar((c) => void (c.delivery.wait_or_second_visit_fee = v))} />
+                  </FieldGroup>
                 </Fila>
+                <MasOpciones titulo="Recargo por peso">
+                  <Fila>
+                    <FieldGroup label="Peso incluido">
+                      <Numero value={draft.delivery.weight.included_kg} sufijo="kg" onChange={(v) => editar((c) => void (c.delivery.weight.included_kg = v))} />
+                    </FieldGroup>
+                    <FieldGroup label="Cada">
+                      <Numero value={draft.delivery.weight.step_kg} sufijo="kg" step={0.5} onChange={(v) => editar((c) => void (c.delivery.weight.step_kg = Math.max(0.01, v)))} />
+                    </FieldGroup>
+                    <FieldGroup label="se cobra">
+                      <Soles value={draft.delivery.weight.fee_per_step} onChange={(v) => editar((c) => void (c.delivery.weight.fee_per_step = v))} />
+                    </FieldGroup>
+                  </Fila>
+                </MasOpciones>
+              </SectionCard>
+
+              <SectionCard
+                title="Cobro por distancia (respaldo)"
+                description={
+                  draft.delivery.sector_pricing.enabled
+                    ? 'Solo se usa si no hay coordenadas del cliente. Normalmente no hace falta tocarlo.'
+                    : 'El mapa está apagado: el envío se cobra con estas zonas.'
+                }
+              >
+                <MasOpciones titulo="Ver zonas, fuera de la ciudad y redondeo">
+                  <div className="cobros-tabla">
+                    <div className="cobros-tabla__cab cobros-tabla__cab--3">
+                      <span>Zona</span>
+                      <span>Hasta km</span>
+                      <span>Precio</span>
+                    </div>
+                    {draft.delivery.zones.map((z, i) => (
+                      <div key={z.code} className="cobros-tabla__fila cobros-tabla__fila--3">
+                        <span>
+                          <strong>{z.label ?? `Zona ${z.code}`}</strong> <em className="cobros-tenue">{z.name}</em>
+                        </span>
+                        {z.code === 'D' ? (
+                          <span className="cobros-tenue">Fuera de ciudad</span>
+                        ) : (
+                          <Numero value={z.max_distance_km ?? 0} step={0.5} sufijo="km" onChange={(v) => editar((c) => void (c.delivery.zones[i].max_distance_km = v))} />
+                        )}
+                        <Soles value={z.base_fee} step={0.5} onChange={(v) => editar((c) => void (c.delivery.zones[i].base_fee = v))} />
+                      </div>
+                    ))}
+                  </div>
+                  <Fila>
+                    <FieldGroup label="Fuera de la ciudad: base">
+                      <Soles value={draft.delivery.outside_city.base_fee} onChange={(v) => editar((c) => void (c.delivery.outside_city.base_fee = v))} />
+                    </FieldGroup>
+                    <FieldGroup label="Fuera de la ciudad: por km">
+                      <Soles value={draft.delivery.outside_city.cost_per_km} onChange={(v) => editar((c) => void (c.delivery.outside_city.cost_per_km = v))} />
+                    </FieldGroup>
+                    <FieldGroup label="Redondear el envío a" hint="0 = sin redondeo.">
+                      <Soles value={draft.delivery.rounding_increment} step={0.1} onChange={(v) => editar((c) => void (c.delivery.rounding_increment = v))} />
+                    </FieldGroup>
+                    <FieldGroup label="Redondeo">
+                      <SelectField
+                        value={draft.delivery.rounding_mode}
+                        onChange={(e) => editar((c) => void (c.delivery.rounding_mode = e.target.value as 'nearest'))}
+                        options={[
+                          { value: 'nearest', label: 'Al más cercano' },
+                          { value: 'up', label: 'Hacia arriba' },
+                          { value: 'down', label: 'Hacia abajo' },
+                        ]}
+                      />
+                    </FieldGroup>
+                  </Fila>
+                </MasOpciones>
               </SectionCard>
             </>
           ) : null}
 
-          {pestana === 'igv' ? (
-            <SectionCard title="IGV" description="El IGV de los productos lo ve cada local. Aquí decides el IGV de lo que cobra ACME.">
-              <Fila>
-                <FieldGroup label="Cómo se cobra">
-                  <SelectField
-                    value={draft.igv.mode}
-                    onChange={(e) => editar((c) => void (c.igv.mode = e.target.value as PricingConfig['igv']['mode']))}
-                    options={[
-                      { value: 'added', label: 'Sumado encima (el envío llega completo)' },
-                      { value: 'included', label: 'Incluido en el precio (sale más barato)' },
-                      { value: 'none', label: 'No se cobra IGV' },
-                    ]}
-                  />
-                </FieldGroup>
-                <FieldGroup label="Tasa">
-                  <Porcentaje value={draft.igv.rate} onChange={(v) => editar((c) => void (c.igv.rate = v))} />
-                </FieldGroup>
-              </Fila>
-              <Bloque label="Se aplica a" hint="El IGV de cada parte se le muestra al cliente dentro del mismo grupo que esa parte.">
-                <div className="cobros-checks">
-                  {(
-                    [
-                      ['delivery', 'Envío de la moto'],
-                      ['multi_store', 'Recargo por locales'],
-                      ['service_fee', 'Tarifa de servicio'],
-                      ['product_markup', 'Condición en productos'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <CheckboxField
-                      key={k}
-                      label={label}
-                      disabled={draft.igv.mode === 'none'}
-                      checked={draft.igv.applies_to[k]}
-                      onChange={(e) => editar((c) => void (c.igv.applies_to[k] = e.target.checked))}
-                    />
-                  ))}
-                </div>
-              </Bloque>
-            </SectionCard>
-          ) : null}
-
-          {pestana === 'pasarelas' ? (
+          {pestana === 'pagos' ? (
             <>
-              {PASARELAS.map(({ key, titulo }) => {
-                const g = draft.gateways[key];
-                const costo = costos?.[key];
-                return (
-                  <SectionCard key={key} title={titulo}>
-                    {costo ? (
-                      <div className="cobros-costo">
-                        <span className="cobros-etiqueta">Lo que la pasarela le cobra a ACME (contrato, no se cambia aquí)</span>
-                        <span>
-                          {r2(costo.rate * 100)}%{costo.fixed ? ` + S/ ${costo.fixed.toFixed(2)}` : ''}
-                          {costo.igv ? ' + IGV' : ''}
-                          {costo.min_fee ? ` · mínimo S/ ${costo.min_fee.toFixed(2)} bajo S/ ${costo.min_fee_below?.toFixed(2)}` : ''}
-                        </span>
-                        <em>{costo.note}</em>
-                      </div>
-                    ) : null}
-                    <Fila>
-                      <FieldGroup label="Al cliente se le cobra">
+              <SectionCard title="Comisión por medio de pago" description="Cada pasarela le cobra a ACME. Aquí decides si eso lo paga el cliente o ACME.">
+                <div className="cobros-pasarelas">
+                  {PASARELAS.map(({ key, titulo }) => {
+                    const g = draft.gateways[key];
+                    const costo = costos?.[key];
+                    return (
+                      <div key={key} className="cobros-pasarela">
+                        <div className="cobros-pasarela__nombre">
+                          <strong>{titulo}</strong>
+                          {costo ? (
+                            <span className="cobros-tenue" title={costo.note}>
+                              Le cuesta a ACME: {r2(costo.rate * 100)}%{costo.fixed ? ` + S/ ${costo.fixed.toFixed(2)}` : ''}
+                              {costo.igv ? ' + IGV' : ''}
+                              {costo.min_fee ? ` · mínimo S/ ${costo.min_fee.toFixed(2)}` : ''}
+                            </span>
+                          ) : null}
+                        </div>
                         <SelectField
                           value={g.mode}
                           onChange={(e) => editar((c) => void (c.gateways[key].mode = e.target.value as GatewayMode))}
                           options={MODOS_PASARELA}
                         />
-                      </FieldGroup>
-                      {g.mode === 'percent' ? (
-                        <>
-                          <FieldGroup label="Porcentaje del total" hint="Del total que paga el cliente, comisión incluida.">
+                        {g.mode === 'percent' ? (
+                          <div className="cobros-pasarela__propio">
                             <Porcentaje value={g.rate} onChange={(v) => editar((c) => void (c.gateways[key].rate = v))} step={0.05} />
-                          </FieldGroup>
-                          <FieldGroup label="Más un fijo">
                             <Soles value={g.fixed} onChange={(v) => editar((c) => void (c.gateways[key].fixed = v))} />
-                          </FieldGroup>
-                        </>
-                      ) : null}
-                    </Fila>
-                  </SectionCard>
-                );
-              })}
-              <SectionCard title="Dónde lo ve el cliente">
-                <Grupo value={draft.gateways.group} onChange={(v) => editar((c) => void (c.gateways.group = v))} />
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <Nota>El porcentaje propio va sobre el total que paga el cliente, comisión incluida. El costo de cada pasarela viene del contrato y no se cambia aquí.</Nota>
+              </SectionCard>
+              <SectionCard title="IGV" description="El IGV de los productos lo ve cada local. Aquí decides el IGV de lo que cobra ACME.">
+                <Fila>
+                  <FieldGroup label="Cómo se cobra">
+                    <SelectField
+                      value={draft.igv.mode}
+                      onChange={(e) => editar((c) => void (c.igv.mode = e.target.value as PricingConfig['igv']['mode']))}
+                      options={[
+                        { value: 'added', label: 'Sumado encima (el envío llega completo)' },
+                        { value: 'included', label: 'Incluido en el precio (sale más barato)' },
+                        { value: 'none', label: 'No se cobra IGV' },
+                      ]}
+                    />
+                  </FieldGroup>
+                  {draft.igv.mode !== 'none' ? (
+                    <FieldGroup label="Tasa">
+                      <Porcentaje value={draft.igv.rate} onChange={(v) => editar((c) => void (c.igv.rate = v))} />
+                    </FieldGroup>
+                  ) : null}
+                </Fila>
+                {draft.igv.mode !== 'none' ? (
+                  <Bloque label="Se aplica a">
+                    <div className="cobros-checks">
+                      {(
+                        [
+                          ['delivery', 'Envío de la moto'],
+                          ['multi_store', 'Recargo por locales'],
+                          ['service_fee', 'Tarifa de servicio'],
+                          ['product_markup', 'Ganancia en productos'],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <CheckboxField
+                          key={k}
+                          label={label}
+                          checked={draft.igv.applies_to[k]}
+                          onChange={(e) => editar((c) => void (c.igv.applies_to[k] = e.target.checked))}
+                        />
+                      ))}
+                    </div>
+                  </Bloque>
+                ) : null}
               </SectionCard>
             </>
           ) : null}
@@ -1186,7 +1364,7 @@ export function PricingAdminPage() {
           {pestana === 'cliente' ? (
             <SectionCard
               title="Lo que ve el cliente al pagar"
-              description="Al pagar solo hay 3 líneas. Elige el nombre de cada una y qué cobros entran en cada línea. El detalle interno solo lo ves tú en el simulador."
+              description="Al pagar solo hay 3 líneas. Elige cómo se llama cada una y en cuál entra cada cobro."
             >
               <Fila>
                 {GRUPOS.map((g) => (
@@ -1201,13 +1379,13 @@ export function PricingAdminPage() {
               </Fila>
               <div className="cobros-tabla">
                 <div className="cobros-tabla__cab cobros-tabla__cab--3">
-                  <span>Cobro interno</span>
+                  <span>Cobro</span>
                   <span>Va en la línea</span>
                   <span />
                 </div>
                 {(
                   [
-                    ['Condición en productos', draft.product_markup.group, (c: PricingConfig, v: ClientGroup) => (c.product_markup.group = v)],
+                    ['Ganancia en productos', draft.product_markup.group, (c: PricingConfig, v: ClientGroup) => (c.product_markup.group = v)],
                     ['Envío de la moto', draft.delivery.group, (c: PricingConfig, v: ClientGroup) => (c.delivery.group = v)],
                     ['Recargo por locales', draft.multi_store.group, (c: PricingConfig, v: ClientGroup) => (c.multi_store.group = v)],
                     ['Tarifa de servicio', draft.service_fee.group, (c: PricingConfig, v: ClientGroup) => (c.service_fee.group = v)],
@@ -1216,13 +1394,42 @@ export function PricingAdminPage() {
                 ).map(([label, value, set]) => (
                   <div key={label} className="cobros-tabla__fila cobros-tabla__fila--3">
                     <span>{label}</span>
-                    <SelectField value={value} onChange={(e) => editar((c) => void set(c, e.target.value as ClientGroup))} options={GRUPOS} />
+                    <SelectField
+                      value={value}
+                      onChange={(e) => editar((c) => void set(c, e.target.value as ClientGroup))}
+                      options={GRUPOS.map((g) => ({ value: g.value, label: draft.display.labels[g.value] || g.label }))}
+                    />
                     <span />
                   </div>
                 ))}
               </div>
-              <Nota>El precio del local siempre va en la línea de producto. El IGV de cada cobro va en la misma línea que ese cobro. La propina, si la dejan, sale aparte.</Nota>
+              <Nota>El precio del local siempre va en la línea de producto. El IGV de cada cobro va en la misma línea que ese cobro. La propina sale aparte.</Nota>
             </SectionCard>
+          ) : null}
+
+          {sucio ? (
+            <div className="cobros-guardar">
+              <div className="cobros-guardar__texto">
+                <strong>Cambios sin guardar</strong>
+                <span>{areasCambiadas.map((a) => NOMBRE_AREA[a]).join(' · ') || 'Varios'}</span>
+              </div>
+              <input
+                className="cobros-motivo"
+                placeholder="¿Por qué el cambio? (queda en el historial)"
+                value={motivo}
+                maxLength={500}
+                onChange={(e) => setMotivo(e.target.value)}
+              />
+              <button type="button" className="btn btn--ghost" disabled={guardando} onClick={() => setPestana('probar')}>
+                Probar antes
+              </button>
+              <button type="button" className="btn btn--ghost" disabled={guardando} onClick={() => setDraft(clonar(datos.config))}>
+                Descartar
+              </button>
+              <button type="button" className="btn btn--primary" disabled={guardando} onClick={() => void guardar()}>
+                {guardando ? 'Guardando…' : 'Guardar cambios'}
+              </button>
+            </div>
           ) : null}
         </>
       )}
