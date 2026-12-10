@@ -32,6 +32,8 @@ export interface BoletasSecretos {
   usuario_sol: boolean;
   correo: boolean;
   correo_servidor: string;
+  /** Si no esta vacio, este servidor le pide las boletas a ese otro, que tiene el certificado. */
+  remoto?: string;
 }
 
 export interface BoletasConfigResponse {

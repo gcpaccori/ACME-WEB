@@ -455,16 +455,23 @@ function Configuracion({ datos, onGuardado }: { datos: BoletasConfigResponse; on
                     : 'Falta algo de la lista de abajo.'
             }
           />
-          <Requisito
+          {s.remoto ? (
+            <Requisito
+              ok
+              titulo="Certificado y usuario SOL"
+              detalle={`Los tiene el servidor de boletas (${s.remoto.replace(/^https?:\/\//, '')}); este le pide cada boleta.`}
+            />
+          ) : null}
+          {s.remoto ? null : <Requisito
             ok={cert.puesto && !cert.error}
             titulo="Certificado digital"
             detalle={cert.error ? cert.error : cert.puesto ? `${cert.titular ?? ''}${cert.vence ? ` · vence el ${cert.vence}` : ''}` : 'Falta cargar el certificado en el servidor.'}
-          />
-          <Requisito
+          />}
+          {s.remoto ? null : <Requisito
             ok={s.usuario_sol || datos.config.ambiente === 'beta'}
             titulo="Usuario SOL"
             detalle={s.usuario_sol ? 'Puesto en el servidor.' : datos.config.ambiente === 'beta' ? 'No hace falta en pruebas.' : 'Falta el usuario y la clave SOL en el servidor.'}
-          />
+          />}
           <Requisito
             ok={s.correo}
             titulo="Correo de salida"
