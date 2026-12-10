@@ -78,7 +78,9 @@ function DetalleBoleta({
   onCerrar,
 }: {
   boleta: Boleta;
-  onCambio: () => void;
+  /** Con lo que devolvio el servidor, para que el detalle no quede viejo
+   *  aunque la boleta ya no entre en el filtro de la lista. */
+  onCambio: (parcial: Partial<Boleta>) => void;
   onCerrar: () => void;
 }) {
   const [otroCorreo, setOtroCorreo] = useState('');
@@ -165,7 +167,7 @@ function DetalleBoleta({
                 const r = await adminBoletasService.emitir(boleta.order_id);
                 if (r.status === 'emitida') toast.success('Aceptada por SUNAT', `${nombre} quedó emitida.`);
                 else toast.error('SUNAT no la aceptó', r.sunat_description || r.error || r.status);
-                onCambio();
+                onCambio(r);
               })
             }
           >
@@ -192,8 +194,9 @@ function DetalleBoleta({
               correr('reenviar', async () => {
                 const r = await adminBoletasService.reenviar(boleta.order_id, otroCorreo);
                 toast.success('Enviada', `La boleta se mandó a ${r.enviado_a}.`);
+                const alCliente = !otroCorreo.trim() || otroCorreo.trim().toLowerCase() === (boleta.customer_email ?? '').toLowerCase();
                 setOtroCorreo('');
-                onCambio();
+                onCambio(alCliente ? { email_sent_at: new Date().toISOString(), email_error: null } : {});
               })
             }
           >
@@ -315,7 +318,16 @@ function ListaBoletas({ recargarConfig }: { recargarConfig: () => void }) {
         label="Buscar boletas"
       />
 
-      {seleccion ? <DetalleBoleta boleta={seleccion} onCambio={cargar} onCerrar={() => setSeleccion(null)} /> : null}
+      {seleccion ? (
+        <DetalleBoleta
+          boleta={seleccion}
+          onCambio={(parcial) => {
+            setSeleccion((s) => (s ? { ...s, ...parcial } : s));
+            void cargar();
+          }}
+          onCerrar={() => setSeleccion(null)}
+        />
+      ) : null}
 
       {cargando && !datos ? (
         <SectionSkeleton />
