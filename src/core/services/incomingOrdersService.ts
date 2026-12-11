@@ -1,5 +1,6 @@
 import { supabase } from '../../integrations/supabase/client';
 import { AcmeDrinkSummary, fetchAcmeDrinksByOrder, firstName, merchantProductsAmount } from './acmeDrinksService';
+import { gatewayKeyFromBreakdown, paymentGatewayLabel, paymentReference } from '../payments/paymentGateway';
 
 /**
  * Pedidos que entraron y todavía no atendió nadie.
@@ -23,6 +24,10 @@ export interface IncomingOrder {
   recipient_name: string | null;
   items_count: number;
   items_preview: string;
+  /** Por dónde pagó: "Yape por Culqi", "Izipay", "Yape directo (al número de ACME)"... */
+  gateway_label: string | null;
+  /** Código para buscar el pago en el panel de esa pasarela. */
+  payment_reference: string | null;
 }
 
 interface OrderRow {
@@ -31,11 +36,18 @@ interface OrderRow {
   subtotal: number | string | null;
   payment_status: string | null;
   created_at: string;
+  payment_processing_provider?: string | null;
+  gateway?: { key?: string | null } | null;
   delivery: { recipient_name: string | null } | null;
   items: { id: string; product_name_snapshot: string | null; quantity: number | null }[] | null;
 }
 
-function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary): IncomingOrder {
+interface PaymentInfo {
+  provider: string | null;
+  reference: string | null;
+}
+
+function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary, payment?: PaymentInfo): IncomingOrder {
   // Las bebidas ACME no son del local: no las prepara ni se las pagan.
   const items = (row.items ?? []).filter((item) => !drinks?.itemIds.has(String(item.id)));
   return {
@@ -50,7 +62,60 @@ function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary): IncomingOrder {
     items_preview: items
       .map((i) => `${i.quantity ?? 1}× ${i.product_name_snapshot ?? 'Producto'}`)
       .join(', '),
+    gateway_label: paymentGatewayLabel({
+      provider: payment?.provider,
+      gatewayKey: gatewayKeyFromBreakdown({ gateway: row.gateway }),
+      orderProvider: row.payment_processing_provider,
+    }),
+    payment_reference: payment?.reference ?? null,
   };
+}
+
+/**
+ * Pasarela y código de referencia del último pago de cada pedido.
+ * Es un extra del aviso: si no se puede leer, el aviso sale igual sin esos datos.
+ */
+async function fetchPaymentInfo(orderIds: string[]): Promise<Map<string, PaymentInfo>> {
+  const result = new Map<string, PaymentInfo>();
+  if (orderIds.length === 0) return result;
+  try {
+    const { data: payments, error } = await supabase
+      .from('payments')
+      .select('id, order_id, provider, status, external_reference, requested_at')
+      .in('order_id', orderIds)
+      .order('requested_at', { ascending: false });
+    if (error || !payments) return result;
+
+    // Por pedido manda el pago que quedó pagado; si ninguno, el más reciente.
+    const elegido = new Map<string, any>();
+    for (const p of payments as any[]) {
+      const actual = elegido.get(p.order_id);
+      if (!actual || (actual.status !== 'paid' && p.status === 'paid')) elegido.set(p.order_id, p);
+    }
+    const paymentIds = [...elegido.values()].map((p) => p.id);
+    const txByPayment = new Map<string, any[]>();
+    if (paymentIds.length > 0) {
+      const { data: txs } = await supabase
+        .from('payment_transactions')
+        .select('payment_id, provider_transaction_id, response_json, created_at')
+        .in('payment_id', paymentIds)
+        .order('created_at', { ascending: false });
+      for (const tx of (txs ?? []) as any[]) {
+        const list = txByPayment.get(tx.payment_id) ?? [];
+        list.push(tx);
+        txByPayment.set(tx.payment_id, list);
+      }
+    }
+    for (const [orderId, p] of elegido) {
+      result.set(orderId, {
+        provider: p.provider ?? null,
+        reference: paymentReference({ externalReference: p.external_reference, transactions: txByPayment.get(p.id) }),
+      });
+    }
+  } catch {
+    // Sin datos de pago el aviso sigue funcionando.
+  }
+  return result;
 }
 
 export const incomingOrdersService = {
@@ -65,7 +130,8 @@ export const incomingOrdersService = {
     let query = supabase
       .from('orders')
       .select(
-        `id, order_code, subtotal, payment_status, created_at,
+        `id, order_code, subtotal, payment_status, created_at, payment_processing_provider,
+         gateway:pricing_breakdown->gateway,
          delivery:order_delivery_details ( recipient_name ),
          items:order_items ( id, product_name_snapshot, quantity )`
       )
@@ -77,8 +143,12 @@ export const incomingOrdersService = {
     const { data, error } = await query;
     if (error) return { data: [] as IncomingOrder[], error };
     const rows = data as unknown as OrderRow[];
-    const drinksByOrder = await fetchAcmeDrinksByOrder(rows.map((row) => row.id));
-    return { data: rows.map((row) => mapOrder(row, drinksByOrder.get(row.id))), error: null };
+    const ids = rows.map((row) => row.id);
+    const [drinksByOrder, paymentsByOrder] = await Promise.all([fetchAcmeDrinksByOrder(ids), fetchPaymentInfo(ids)]);
+    return {
+      data: rows.map((row) => mapOrder(row, drinksByOrder.get(row.id), paymentsByOrder.get(row.id))),
+      error: null,
+    };
   },
 
   /** El local acepta el pedido y empieza a prepararlo. */
