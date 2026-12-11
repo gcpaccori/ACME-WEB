@@ -75,6 +75,8 @@ function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary, payment?: PaymentInf
  * Pasarela y código de referencia del último pago de cada pedido.
  * Es un extra del aviso: si no se puede leer, el aviso sale igual sin esos datos.
  */
+const PAGADO = new Set(['paid', 'captured']);
+
 async function fetchPaymentInfo(orderIds: string[]): Promise<Map<string, PaymentInfo>> {
   const result = new Map<string, PaymentInfo>();
   if (orderIds.length === 0) return result;
@@ -90,7 +92,7 @@ async function fetchPaymentInfo(orderIds: string[]): Promise<Map<string, Payment
     const elegido = new Map<string, any>();
     for (const p of payments as any[]) {
       const actual = elegido.get(p.order_id);
-      if (!actual || (actual.status !== 'paid' && p.status === 'paid')) elegido.set(p.order_id, p);
+      if (!actual || (!PAGADO.has(actual.status) && PAGADO.has(p.status))) elegido.set(p.order_id, p);
     }
     const paymentIds = [...elegido.values()].map((p) => p.id);
     const txByPayment = new Map<string, any[]>();
