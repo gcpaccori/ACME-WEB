@@ -1,6 +1,7 @@
 import { supabase } from '../../integrations/supabase/client';
 import { AcmeDrinkSummary, fetchAcmeDrinksByOrder, firstName, merchantProductsAmount } from './acmeDrinksService';
-import { gatewayKeyFromBreakdown, paymentGatewayLabel, paymentReference } from '../payments/paymentGateway';
+import { gatewayKeyFromBreakdown, paymentGatewayLabel } from '../payments/paymentGateway';
+import { fetchPaymentInfo, type PaymentInfo } from './orderPaymentGatewayService';
 
 /**
  * Pedidos que entraron y todavía no atendió nadie.
@@ -42,11 +43,6 @@ interface OrderRow {
   items: { id: string; product_name_snapshot: string | null; quantity: number | null }[] | null;
 }
 
-interface PaymentInfo {
-  provider: string | null;
-  reference: string | null;
-}
-
 function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary, payment?: PaymentInfo): IncomingOrder {
   // Las bebidas ACME no son del local: no las prepara ni se las pagan.
   const items = (row.items ?? []).filter((item) => !drinks?.itemIds.has(String(item.id)));
@@ -69,55 +65,6 @@ function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary, payment?: PaymentInf
     }),
     payment_reference: payment?.reference ?? null,
   };
-}
-
-/**
- * Pasarela y código de referencia del último pago de cada pedido.
- * Es un extra del aviso: si no se puede leer, el aviso sale igual sin esos datos.
- */
-const PAGADO = new Set(['paid', 'captured']);
-
-async function fetchPaymentInfo(orderIds: string[]): Promise<Map<string, PaymentInfo>> {
-  const result = new Map<string, PaymentInfo>();
-  if (orderIds.length === 0) return result;
-  try {
-    const { data: payments, error } = await supabase
-      .from('payments')
-      .select('id, order_id, provider, status, external_reference, requested_at')
-      .in('order_id', orderIds)
-      .order('requested_at', { ascending: false });
-    if (error || !payments) return result;
-
-    // Por pedido manda el pago que quedó pagado; si ninguno, el más reciente.
-    const elegido = new Map<string, any>();
-    for (const p of payments as any[]) {
-      const actual = elegido.get(p.order_id);
-      if (!actual || (!PAGADO.has(actual.status) && PAGADO.has(p.status))) elegido.set(p.order_id, p);
-    }
-    const paymentIds = [...elegido.values()].map((p) => p.id);
-    const txByPayment = new Map<string, any[]>();
-    if (paymentIds.length > 0) {
-      const { data: txs } = await supabase
-        .from('payment_transactions')
-        .select('payment_id, provider_transaction_id, response_json, transaction_type, created_at')
-        .in('payment_id', paymentIds)
-        .order('created_at', { ascending: false });
-      for (const tx of (txs ?? []) as any[]) {
-        const list = txByPayment.get(tx.payment_id) ?? [];
-        list.push(tx);
-        txByPayment.set(tx.payment_id, list);
-      }
-    }
-    for (const [orderId, p] of elegido) {
-      result.set(orderId, {
-        provider: p.provider ?? null,
-        reference: paymentReference({ externalReference: p.external_reference, transactions: txByPayment.get(p.id) }),
-      });
-    }
-  } catch {
-    // Sin datos de pago el aviso sigue funcionando.
-  }
-  return result;
 }
 
 export const incomingOrdersService = {

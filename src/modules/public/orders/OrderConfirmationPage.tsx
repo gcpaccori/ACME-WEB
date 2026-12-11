@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { AppRoutes } from '../../../core/constants/routes';
 import { publicCustomerService, type CustomerOrderHistoryRecord } from '../../../core/services/publicCustomerService';
 import { courierPaymentService } from '../../../core/services/courierPaymentService';
+import { fetchOrderGateway } from '../../../core/services/orderPaymentGatewayService';
 import { usePublicStore } from '../store/PublicStoreContext';
 import { OrderRatingPanel } from './OrderRatingPanel';
 import { YapeReclamoPanel } from './YapeReclamoPanel';
@@ -25,6 +26,7 @@ export function OrderConfirmationPage() {
   const publicStore = usePublicStore();
   const [order, setOrder] = useState<CustomerOrderHistoryRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pasarela, setPasarela] = useState<{ label: string | null; reference: string | null }>({ label: null, reference: null });
 
   const load = useCallback(async () => {
     if (!publicStore.sessionUser || !orderId) { setLoading(false); return; }
@@ -34,6 +36,8 @@ export function OrderConfirmationPage() {
       await courierPaymentService.syncPayment(orderId).catch(() => null);
       const result = await publicCustomerService.fetchAccountSnapshot(publicStore.sessionUser.id);
       setOrder(result.data?.orders.find((o) => o.id === orderId) ?? null);
+      // Por qué pasarela pagó (Yape por Culqi, Izipay, Yape directo...).
+      setPasarela(await fetchOrderGateway(orderId));
     } finally {
       setLoading(false);
     }
@@ -122,6 +126,15 @@ export function OrderConfirmationPage() {
             <dl className="orders-dl">
               <div><dt>Estado</dt><dd style={{ color: tone, fontWeight: 700 }}>{orderStatusLabel(order.status)}</dd></div>
               <div><dt>Pago</dt><dd>{paymentStatusLabel(order.payment_status)}</dd></div>
+              {pasarela.label && (
+                <div>
+                  <dt>{pagado ? 'Pagaste con' : 'Pagas con'}</dt>
+                  <dd>{pasarela.label}</dd>
+                </div>
+              )}
+              {pasarela.label && pasarela.reference && (
+                <div><dt>Referencia</dt><dd style={{ userSelect: 'all' }}>{pasarela.reference}</dd></div>
+              )}
               <div><dt>Local</dt><dd>{order.merchant_label}</dd></div>
               {order.estimated_time_min && (
                 <div><dt>Tiempo estimado</dt><dd>{order.estimated_time_min} min aprox.</dd></div>
