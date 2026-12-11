@@ -13,6 +13,8 @@ export interface BoletasConfig {
   ambiente: 'beta' | 'produccion';
   serie: string;
   desde: string | null;
+  /** entrega: al entregar el pedido (fin del flujo); pago: al confirmarse el pago. */
+  momento?: 'entrega' | 'pago';
   ruc: string;
   razon_social: string;
   nombre_comercial: string;

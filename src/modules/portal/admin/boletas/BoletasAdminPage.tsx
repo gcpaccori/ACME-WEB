@@ -335,7 +335,7 @@ function ListaBoletas({ recargarConfig }: { recargarConfig: () => void }) {
         <>
           {datos && !datos.items.length ? (
             <div className="yape-vacio">
-              {buscar || estado ? 'No hay boletas con ese filtro.' : 'Todavía no se emitió ninguna boleta. Salen solas con cada pedido pagado.'}
+              {buscar || estado ? 'No hay boletas con ese filtro.' : 'Todavía no se emitió ninguna boleta. Salen solas cuando se entrega cada pedido pagado.'}
             </div>
           ) : (
             <div className="yape-tabla-envoltura">
@@ -416,7 +416,7 @@ function Configuracion({ datos, onGuardado }: { datos: BoletasConfigResponse; on
   const guardar = async () => {
     const avisos: string[] = [];
     if (cambios.ambiente === 'produccion') avisos.push('Pasar a producción: las boletas serán reales ante SUNAT.');
-    if (cambios.activas === true && form.ambiente === 'produccion') avisos.push('Prender las boletas: cada pedido pagado generará una boleta real.');
+    if (cambios.activas === true && form.ambiente === 'produccion') avisos.push('Prender las boletas: cada pedido pagado y entregado generará una boleta real.');
     if (cambios.serie) avisos.push(`Cambiar la serie a ${cambios.serie}: la numeración de esa serie empieza en 1.`);
     if (cambios.ruc) avisos.push('Cambiar el RUC: el certificado y el usuario SOL tienen que ser de ese RUC.');
     if (avisos.length && !window.confirm(`${avisos.join('\n')}\n\n¿Guardar?`)) return;
@@ -447,7 +447,7 @@ function Configuracion({ datos, onGuardado }: { datos: BoletasConfigResponse; on
             titulo={datos.funcionando ? 'Emitiendo boletas' : 'No está emitiendo'}
             detalle={
               datos.funcionando
-                ? `Cada pedido pagado genera su boleta en ${datos.config.ambiente === 'produccion' ? 'SUNAT (real)' : 'el ambiente de pruebas de SUNAT'}.`
+                ? `Cada pedido ${datos.config.momento === 'pago' ? 'pagado' : 'entregado'} genera su boleta en ${datos.config.ambiente === 'produccion' ? 'SUNAT (real)' : 'el ambiente de pruebas de SUNAT'}.`
                 : !s.interruptor_servidor
                   ? 'Este servidor tiene las boletas bloqueadas (BOLETAS_ACTIVAS en Vercel).'
                   : !datos.config.activas
@@ -481,7 +481,7 @@ function Configuracion({ datos, onGuardado }: { datos: BoletasConfigResponse; on
       </SectionCard>
 
       <SectionCard title="Emisión" description="Prender o apagar, a dónde se mandan y con qué serie.">
-        <CheckboxField label="Emitir boletas con cada pedido pagado" checked={form.activas} onChange={(e) => set('activas', e.target.checked)} />
+        <CheckboxField label="Emitir boletas de los pedidos" checked={form.activas} onChange={(e) => set('activas', e.target.checked)} />
         <div className="boletas-grilla">
           <FieldGroup label="Ambiente de SUNAT" hint="Pruebas no tiene valor tributario; producción sí.">
             <SelectField
@@ -490,6 +490,16 @@ function Configuracion({ datos, onGuardado }: { datos: BoletasConfigResponse; on
               options={[
                 { value: 'produccion', label: 'Producción (boletas reales)' },
                 { value: 'beta', label: 'Pruebas (beta)' },
+              ]}
+            />
+          </FieldGroup>
+          <FieldGroup label="Cuándo sale la boleta" hint="Al entregar: si el pedido se cancela o falla, no sale boleta.">
+            <SelectField
+              value={form.momento ?? 'entrega'}
+              onChange={(e) => set('momento', e.target.value as NonNullable<BoletasConfig['momento']>)}
+              options={[
+                { value: 'entrega', label: 'Al entregar el pedido' },
+                { value: 'pago', label: 'Al confirmarse el pago' },
               ]}
             />
           </FieldGroup>
@@ -596,7 +606,7 @@ export function BoletasAdminPage() {
   return (
     <AdminPageFrame
       title="Boletas electrónicas"
-      description="Las boletas que ACME emite por sus cobros (envío, tarifa de servicio, comisión) en cada pedido pagado, directo a SUNAT, y se mandan al cliente por correo."
+      description="Las boletas que ACME emite por sus cobros (envío, tarifa de servicio, comisión) en cada pedido pagado y entregado, directo a SUNAT, y se mandan al cliente por correo."
       breadcrumbs={[{ label: 'Admin', to: AppRoutes.portal.admin.root }, { label: 'Pagos', to: AppRoutes.portal.admin.payments }, { label: 'Boletas' }]}
       contextItems={
         config
