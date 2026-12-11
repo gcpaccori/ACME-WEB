@@ -66,14 +66,18 @@ function asObject(value: unknown): Record<string, unknown> | null {
  */
 export function paymentReference(params: {
   externalReference?: string | null;
-  transactions?: { provider_transaction_id?: string | null; response_json?: unknown }[] | null;
+  transactions?: { provider_transaction_id?: string | null; response_json?: unknown; transaction_type?: string | null }[] | null;
 }): string | null {
-  for (const tx of params.transactions ?? []) {
+  // Una devolución se guarda en el mismo pago: su id no es la referencia del cobro.
+  const cobros = (params.transactions ?? []).filter(
+    (tx) => !['refund', 'devolucion'].includes((tx.transaction_type || '').toLowerCase())
+  );
+  for (const tx of cobros) {
     const resp = asObject(tx.response_json);
     const ref = resp?.reference_code;
     if (typeof ref === 'string' && ref.trim()) return ref.trim();
   }
-  for (const tx of params.transactions ?? []) {
+  for (const tx of cobros) {
     const id = (tx.provider_transaction_id || '').trim();
     if (id) return id;
   }

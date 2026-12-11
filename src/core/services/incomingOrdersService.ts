@@ -99,7 +99,7 @@ async function fetchPaymentInfo(orderIds: string[]): Promise<Map<string, Payment
     if (paymentIds.length > 0) {
       const { data: txs } = await supabase
         .from('payment_transactions')
-        .select('payment_id, provider_transaction_id, response_json, created_at')
+        .select('payment_id, provider_transaction_id, response_json, transaction_type, created_at')
         .in('payment_id', paymentIds)
         .order('created_at', { ascending: false });
       for (const tx of (txs ?? []) as any[]) {
