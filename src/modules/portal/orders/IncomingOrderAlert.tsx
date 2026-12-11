@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AppRoutes } from '../../../core/constants/routes';
 import { PortalContext } from '../../auth/session/PortalContext';
 import { incomingOrdersService, type IncomingOrder } from '../../../core/services/incomingOrdersService';
+import { etiquetaPago } from '../../../core/services/pasarelaPagoService';
 import { useIncomingOrders } from './useIncomingOrders';
 import { desbloquearSonido, sonarCampana, sonidoBloqueado } from './alertSound';
 import './IncomingOrderAlert.css';
@@ -132,6 +133,7 @@ export function IncomingOrderAlert() {
   if (!enabled || !hay || !pedido) return null;
 
   const pagado = pedido.payment_status === 'paid';
+  const conQue = etiquetaPago(pedido.pago);
 
   // ── Barra reducida: sigue visible mientras el pedido no se atienda ──────
   if (reducido) {
@@ -183,6 +185,7 @@ export function IncomingOrderAlert() {
           <span className="pedido-aviso__total">{soles(pedido.subtotal)}</span>
           <span className="pedido-aviso__cobro-txt">
             {pagado ? 'Ya está pagado' : 'Pago pendiente'}
+            {pagado && conQue && <span className="pedido-aviso__pasarela">con {conQue}</span>}
           </span>
         </div>
 

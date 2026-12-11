@@ -142,6 +142,18 @@
 }
 
 .is-pagado .pedido-aviso__cobro-txt { color: var(--acme-green, #10b981); }
+
+.pedido-aviso__cobro-txt { text-align: right; }
+
+.pedido-aviso__pasarela {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--acme-text, #1f2937);
+}
 .is-porcobrar .pedido-aviso__cobro-txt { color: var(--acme-yellow, #f59e0b); }
 
 /* ── Avisos y sonido ── */

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { AppRoutes } from '../../../core/constants/routes';
 import { publicCustomerService, type CustomerOrderHistoryRecord } from '../../../core/services/publicCustomerService';
 import { courierPaymentService } from '../../../core/services/courierPaymentService';
+import { etiquetaPago, pagosDePedidos, type PagoDelPedido } from '../../../core/services/pasarelaPagoService';
 import { usePublicStore } from '../store/PublicStoreContext';
 import { OrderRatingPanel } from './OrderRatingPanel';
 import { YapeReclamoPanel } from './YapeReclamoPanel';
@@ -25,6 +26,7 @@ export function OrderConfirmationPage() {
   const publicStore = usePublicStore();
   const [order, setOrder] = useState<CustomerOrderHistoryRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pago, setPago] = useState<PagoDelPedido | null>(null);
 
   const load = useCallback(async () => {
     if (!publicStore.sessionUser || !orderId) { setLoading(false); return; }
@@ -32,8 +34,12 @@ export function OrderConfirmationPage() {
       // Pagos diferidos (PagoEfectivo, agentes...): se le pide al backend que
       // revise en la pasarela si ya se pago. Si falla, se muestra lo que haya.
       await courierPaymentService.syncPayment(orderId).catch(() => null);
-      const result = await publicCustomerService.fetchAccountSnapshot(publicStore.sessionUser.id);
+      const [result, pagos] = await Promise.all([
+        publicCustomerService.fetchAccountSnapshot(publicStore.sessionUser.id),
+        pagosDePedidos([orderId]),
+      ]);
       setOrder(result.data?.orders.find((o) => o.id === orderId) ?? null);
+      setPago(pagos.get(orderId) ?? null);
     } finally {
       setLoading(false);
     }
@@ -64,6 +70,7 @@ export function OrderConfirmationPage() {
   }
 
   const pagado = order.payment_status === 'paid';
+  const conQue = pagado ? etiquetaPago(pago) : null;
   let codigoPago: string | null = null;
   try {
     codigoPago = window.sessionStorage.getItem(`acme-cip-${order.id}`);
@@ -121,7 +128,7 @@ export function OrderConfirmationPage() {
             <h2>Resumen</h2>
             <dl className="orders-dl">
               <div><dt>Estado</dt><dd style={{ color: tone, fontWeight: 700 }}>{orderStatusLabel(order.status)}</dd></div>
-              <div><dt>Pago</dt><dd>{paymentStatusLabel(order.payment_status)}</dd></div>
+              <div><dt>Pago</dt><dd>{paymentStatusLabel(order.payment_status)}{conQue ? ` con ${conQue}` : ''}</dd></div>
               <div><dt>Local</dt><dd>{order.merchant_label}</dd></div>
               {order.estimated_time_min && (
                 <div><dt>Tiempo estimado</dt><dd>{order.estimated_time_min} min aprox.</dd></div>

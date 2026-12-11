@@ -1,4 +1,5 @@
 import { supabase } from '../../integrations/supabase/client';
+import { pagosDePedidos, type PagoDelPedido } from './pasarelaPagoService';
 import { AcmeDrinkSummary, fetchAcmeDrinksByOrder, firstName, merchantProductsAmount } from './acmeDrinksService';
 
 /**
@@ -23,6 +24,8 @@ export interface IncomingOrder {
   recipient_name: string | null;
   items_count: number;
   items_preview: string;
+  /** Con qué pagó el cliente (billetera y pasarela), si ya se sabe. */
+  pago: PagoDelPedido | null;
 }
 
 interface OrderRow {
@@ -35,7 +38,7 @@ interface OrderRow {
   items: { id: string; product_name_snapshot: string | null; quantity: number | null }[] | null;
 }
 
-function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary): IncomingOrder {
+function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary, pago?: PagoDelPedido): IncomingOrder {
   // Las bebidas ACME no son del local: no las prepara ni se las pagan.
   const items = (row.items ?? []).filter((item) => !drinks?.itemIds.has(String(item.id)));
   return {
@@ -50,6 +53,7 @@ function mapOrder(row: OrderRow, drinks?: AcmeDrinkSummary): IncomingOrder {
     items_preview: items
       .map((i) => `${i.quantity ?? 1}× ${i.product_name_snapshot ?? 'Producto'}`)
       .join(', '),
+    pago: pago ?? null,
   };
 }
 
@@ -77,8 +81,9 @@ export const incomingOrdersService = {
     const { data, error } = await query;
     if (error) return { data: [] as IncomingOrder[], error };
     const rows = data as unknown as OrderRow[];
-    const drinksByOrder = await fetchAcmeDrinksByOrder(rows.map((row) => row.id));
-    return { data: rows.map((row) => mapOrder(row, drinksByOrder.get(row.id))), error: null };
+    const ids = rows.map((row) => row.id);
+    const [drinksByOrder, pagos] = await Promise.all([fetchAcmeDrinksByOrder(ids), pagosDePedidos(ids)]);
+    return { data: rows.map((row) => mapOrder(row, drinksByOrder.get(row.id), pagos.get(row.id))), error: null };
   },
 
   /** El local acepta el pedido y empieza a prepararlo. */
