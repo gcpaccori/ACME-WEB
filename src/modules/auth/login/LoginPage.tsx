@@ -22,21 +22,18 @@ export function LoginPage() {
   const [searchParams] = useSearchParams();
   const defaultPortalRoute = resolvePortalLandingRoute(portal);
 
+  // Solo se sale del login cuando el portal ya cargo la cuenta. Si hay sesion
+  // pero el portal no pudo leer el perfil o los roles, el guard devuelve aqui:
+  // redirigir de nuevo armaba un bucle infinito entre /portal y /portal/login.
   useEffect(() => {
-    const redirectTo = searchParams.get('redirect') || defaultPortalRoute;
+    if (portal.isLoading || !portal.sessionUserId) return;
+    navigate(searchParams.get('redirect') || defaultPortalRoute, { replace: true });
+  }, [portal.isLoading, portal.sessionUserId, defaultPortalRoute, navigate, searchParams]);
 
-    const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session) navigate(redirectTo);
-    };
-    checkSession();
-
-    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_IN' && session) navigate(redirectTo);
-    });
-
-    return () => listener.subscription?.unsubscribe();
-  }, [defaultPortalRoute, navigate, searchParams]);
+  useEffect(() => {
+    if (portal.isLoading || portal.sessionUserId || !portal.error) return;
+    setError(`No se pudo cargar tu cuenta: ${portal.error}`);
+  }, [portal.isLoading, portal.sessionUserId, portal.error]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -52,8 +49,7 @@ export function LoginPage() {
         return;
       }
 
-      const redirectTo = searchParams.get('redirect') || defaultPortalRoute;
-      navigate(redirectTo);
+      // La redireccion la hace el efecto de arriba cuando el portal termina de cargar.
       return;
     }
 
