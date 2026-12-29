@@ -120,7 +120,7 @@ async function logSystemSideEffects(params: {
   await Promise.allSettled(operations);
 }
 
-export const PAGOS_PAUSADOS_KEY = 'pagos_pausados';
+export const PAGOS_PAUSADOS_KEY = 'compras_pausadas';
 
 /** Sin la fila, el servidor deja los pagos pausados (pedido "hasta nuevo aviso"). */
 export function leerPagosPausados(settings: SystemSettingRecord[]) {

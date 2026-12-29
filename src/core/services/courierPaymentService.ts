@@ -374,7 +374,7 @@ export const courierPaymentService = {
    * FASE 2 — Crea el pedido de forma atómica en el backend a partir de un quote_id.
    * El frontend nunca envía precios; el backend usa los datos de la cotización.
    */
-  /** Si el admin pauso el boton Pagar (system_settings.pagos_pausados). */
+  /** Si el admin pauso el boton Pagar (system_settings.compras_pausadas). */
   async getCheckoutStatus(): Promise<{ pausado: boolean; mensaje: string }> {
     const response = await fetch(endpoint('/api/courier/checkout-status'));
     if (!response.ok) throw new Error(`checkout-status ${response.status}`);
