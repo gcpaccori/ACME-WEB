@@ -1,8 +1,7 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { resolvePortalLandingRoute } from '../../core/auth/portalLanding';
-import { canAccessAdminModule, getScopeLabel } from '../../core/auth/portalAccess';
-import { getEnabledAdminModules } from '../../core/admin/registry/moduleRegistry';
+import { getPortalContextKey, resolvePortalLandingRoute, resolvePortalRedirect } from '../../core/auth/portalLanding';
+import { getScopeLabel } from '../../core/auth/portalAccess';
 import { AppRoutes } from '../../core/constants/routes';
 import { PortalContext } from '../../modules/auth/session/PortalContext';
 import { PortalSidebar } from './PortalSidebar';
@@ -29,21 +28,13 @@ export function PortalLayout() {
     });
   };
 
-  const enabledModules = useMemo(
-    () =>
-      portal.mustChangePassword || !portal.isAccountActive
-        ? []
-        : getEnabledAdminModules({
-            scopeType: portal.currentScopeType,
-            hasMerchant: !!portal.currentMerchant,
-            hasBranch: !!portal.currentBranch,
-          }).filter((module) => canAccessAdminModule(module.id, portal.permissions)),
-    [portal.currentScopeType, portal.currentMerchant, portal.currentBranch, portal.permissions, portal.mustChangePassword, portal.isAccountActive]
-  );
   const landingRoute = useMemo(
     () => resolvePortalLandingRoute(portal),
     [portal.currentScopeType, portal.currentMerchant, portal.currentBranch, portal.permissions]
   );
+
+  const contextKey = getPortalContextKey(portal);
+  const lastContextKey = useRef<string | null>(null);
 
   const isBusinessScope = portal.currentScopeType === 'business';
   const isBranchScope = portal.currentScopeType === 'branch';
@@ -58,15 +49,22 @@ export function PortalLayout() {
       return;
     }
 
-    if (!location.pathname.startsWith(AppRoutes.portal.admin.root) || location.pathname === AppRoutes.portal.admin.root) {
+    // Mientras carga la sesion los permisos estan vacios: todavia no se decide nada.
+    if (portal.isLoading || !portal.sessionUserId || portal.mustChangePassword || !portal.isAccountActive) {
       return;
     }
 
-    const isAllowed = enabledModules.some((module) => location.pathname === module.route || location.pathname.startsWith(`${module.route}/`));
-    if (!isAllowed) {
-      navigate(landingRoute, { replace: true });
+    const contextChanged = lastContextKey.current !== null && lastContextKey.current !== contextKey;
+    lastContextKey.current = contextKey;
+
+    const redirectTo = resolvePortalRedirect(portal, location.pathname, contextChanged);
+    if (redirectTo) {
+      navigate(redirectTo, { replace: true });
+    } else if (contextChanged && location.search) {
+      // Los filtros de la direccion (un pedido, un chat) eran del negocio anterior.
+      navigate(location.pathname, { replace: true });
     }
-  }, [enabledModules, landingRoute, location.pathname, navigate]);
+  }, [portal, contextKey, landingRoute, location.pathname, location.search, navigate]);
 
   const toggleSidebar = () => setSidebarOpen((prev) => !prev);
   const closeSidebar = () => setSidebarOpen(false);
@@ -161,8 +159,13 @@ export function PortalLayout() {
             ) : null}
 
             {!needsMerchantSelection && !needsBranchSelection && (
-              <PortalErrorBoundary resetKey={location.pathname}>
-                <Outlet />
+              <PortalErrorBoundary resetKey={`${contextKey}|${location.pathname}`}>
+                {/* La clave vuelve a montar la pagina al cambiar de capa, negocio o
+                    sucursal: asi no quedan datos, pestanas ni errores del anterior,
+                    ni una respuesta lenta suya pisa lo del nuevo. */}
+                <Fragment key={contextKey}>
+                  <Outlet />
+                </Fragment>
               </PortalErrorBoundary>
             )}
           </main>
